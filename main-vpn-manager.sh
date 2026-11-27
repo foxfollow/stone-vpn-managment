@@ -322,8 +322,10 @@ cisco_up() {
     fi
 
     purge_dead_host_route "$host"
+    split_prepare "$host" || return 1
     echo "${B}Підключаю Cisco до $host...${N}"
     "$cli" connect "$host"
+    split_unpark
     cur=$(cisco_connected_host)
     if [ -n "$cur" ]; then
         echo "${G}● Cisco під'єднано до $cur${N}"
@@ -526,13 +528,16 @@ dg_up() {
     inst=$("$cli" list --json 2>/dev/null | jq -r --arg n "$name" '
         (.instances // []) as $i | (.locations[]?, .tunnels[]?) | select(.name == $n) | . as $l
         | [$i[] | select(.name == $l.instance) | .url][0] // empty' 2>/dev/null | head -1)
-    split_trap_check "$ep" "$inst" || return 1
+    split_prepare "$ep" "$inst" || return 1
 
     echo "${B}Підключаю Defguard '$name'...${N}"
     # "Connected to …" CLI друкує, щойно віддав команду NE, — навіть якщо тунель
     # одразу впаде. Правду каже лише стан сесії, тож чекаємо на нього.
     "$cli" "${args[@]}" "$@" || die "defguard-client connect завершився з помилкою"
-    if ! dg_wait "$name" Connected; then
+    local up=0
+    dg_wait "$name" Connected || up=1
+    split_unpark
+    if [ "$up" -ne 0 ]; then
         echo "${R}Сесія '$name' не піднялась${N} (стан: $(dg_session "$name" | cut -f1))."
         echo "${D}Причина з боку розширення: /usr/bin/log show --last 5m --predicate 'eventMessage CONTAINS \"$name\"' | grep -i error${N}"
         return 1
@@ -992,8 +997,15 @@ cmd_up() {
     local dir; dir=$(wg_config_dir) || die "директорію конфігів WireGuard не знайдено (${WG_DIRS[*]})"
     [ -f "$dir/$tunnel.conf" ] || die "конфіг '$tunnel.conf' не знайдено в $dir"
 
+    # Endpoint резолвить wg-quick при up — split-правило на DNS цього ж тунелю його сховає.
+    local ep; ep=$(awk -F'=' '/^[[:space:]]*Endpoint[[:space:]]*=/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' \
+        "$dir/$tunnel.conf" 2>/dev/null)
+    split_prepare "$ep" || return 1
     echo "${B}Піднімаю WireGuard-тунель '$tunnel'...${N}"
     sudo wg-quick up "$(wg_target "$tunnel")"
+    local rc=$?
+    split_unpark
+    return "$rc"
 }
 
 # Опустити один елемент меню down: wg:<name> | openvpn | ovpn:<id> | cisco | dg:<назва|all>.
@@ -1430,10 +1442,54 @@ split_trap_check() {
         [ "$alive" -eq 1 ] && continue
         echo "${R}$h ловить split-правило $rule${N} → $(awk '/^nameserver/ { printf "%s ", $2 }' "$RESOLVER_DIR/$rule")— цей DNS не відповідає."
         echo "Він живий лише всередині тунелю, тож VPN не знаходить власного сервера."
-        echo "${D}Звузь правило до внутрішнього піддомену або прибери: ./main-vpn-manager.sh dns split rm $rule${N}"
+        echo "${D}Увімкни AUTO_SPLIT_DNS=1 (config.env), звузь правило до внутрішнього піддомену або прибери: ./main-vpn-manager.sh dns split rm $rule${N}"
         return 1
     done
 }
+
+# Automatic split DNS (config.env AUTO_SPLIT_DNS, за замовчуванням увімкнено): правило-пастку
+# на час підключення знімаємо, а щойно тунель піднявся (він і несе цей DNS) — повертаємо.
+# CLI не живе між запусками, тож правило повертається завжди: і після невдачі, і на виході
+# (EXIT-trap) — конфігурація користувача лишається такою, як була.
+split_auto_on() { case "${AUTO_SPLIT_DNS:-1}" in 0|no|off|false|NO|OFF) return 1 ;; esac; return 0; }
+
+_SPLIT_PARKED=""
+split_park() {
+    local h rule srv alive servers
+    for h in "$@"; do
+        h=$(host_only "$h"); [ -n "$h" ] || continue
+        rule=$(split_rule_for "$h") || continue
+        case $'\n'"$_SPLIT_PARKED" in *$'\n'"$rule "*) continue ;; esac
+        servers=$(awk '/^nameserver/ { printf "%s ", $2 }' "$RESOLVER_DIR/$rule")
+        alive=0
+        for srv in $servers; do dns_probe "$srv" && { alive=1; break; }; done
+        [ "$alive" -eq 1 ] && continue
+        echo "${Y}split-правило $rule → ${servers}ловить $h, а цей DNS живий лише в тунелі — знімаю на час підключення${N}"
+        sudo rm -f "$RESOLVER_DIR/$rule" || return 1
+        [ -z "$_SPLIT_PARKED" ] && trap 'split_unpark' EXIT
+        _SPLIT_PARKED+="$rule ${servers% }"$'\n'
+    done
+    [ -z "$_SPLIT_PARKED" ] || dns_flush
+}
+
+split_unpark() {
+    local rule servers
+    [ -n "$_SPLIT_PARKED" ] || return 0
+    while read -r rule servers; do
+        [ -n "$rule" ] || continue
+        # shellcheck disable=SC2086  # сервери — окремі рядки nameserver
+        if printf 'nameserver %s\n' $servers | sudo tee "$RESOLVER_DIR/$rule" >/dev/null; then
+            echo "${G}split-правило $rule повернуто${N}"
+        else
+            echo "${R}не вдалося повернути $RESOLVER_DIR/$rule${N}: ./main-vpn-manager.sh dns split add $rule $servers"
+        fi
+    done <<< "$_SPLIT_PARKED"
+    _SPLIT_PARKED=""
+    dns_flush
+}
+
+# Перед підключенням до хостів $@: auto — зняти пастки, інакше відмовити з поясненням.
+split_prepare() { if split_auto_on; then split_park "$@"; else split_trap_check "$@"; fi; }
 
 cmd_dns_split() {
     local action="${1:-}" domain="${2:-}"
@@ -1448,8 +1504,14 @@ cmd_dns_split() {
                     "$(awk '/^nameserver/ { printf "%s ", $2 }' "$f")"
                 # shellcheck disable=SC2046  # сервери — окремі аргументи
                 trap_hosts=$(split_trap_hosts "$(basename "$f")" $(awk '/^nameserver/ { print $2 }' "$f"))
-                [ -n "$trap_hosts" ] && printf "    ${Y}ловить сервер VPN: %s — поки тунель лежить, VPN не підключиться${N}\n" \
-                    "$(printf '%s' "$trap_hosts" | paste -sd, - | sed 's/,/, /g')"
+                if [ -n "$trap_hosts" ]; then
+                    trap_hosts=$(printf '%s' "$trap_hosts" | paste -sd, - | sed 's/,/, /g')
+                    if split_auto_on; then
+                        printf "    ${D}ловить сервер VPN: %s — 'up' знімає його на час підключення (AUTO_SPLIT_DNS)${N}\n" "$trap_hosts"
+                    else
+                        printf "    ${Y}ловить сервер VPN: %s — поки тунель лежить, VPN не підключиться${N}\n" "$trap_hosts"
+                    fi
+                fi
             done
             [ "$any" -eq 1 ] || echo "  ${D}немає правил${N}"
             echo ""
@@ -1475,9 +1537,13 @@ cmd_dns_split() {
                 echo "${Y}Правило *.$domain ловить і сервер VPN:${N}"
                 printf '%s\n' "$trap_hosts" | sed 's/^/  /'
                 echo "Поки тунель лежить, ${servers[*]} мовчить — VPN не знайде власного сервера."
-                echo "${D}Краще внутрішній піддомен (напр. int.$domain).${N}"
-                local go; read -rp "Все одно додати? [y/N]: " go
-                case "$go" in y|Y) ;; *) echo "Скасовано."; return 1 ;; esac
+                if split_auto_on; then
+                    echo "${D}'up' зніматиме правило на час підключення (AUTO_SPLIT_DNS); застосунок — так само.${N}"
+                else
+                    echo "${D}Краще внутрішній піддомен (напр. int.$domain) або AUTO_SPLIT_DNS=1.${N}"
+                    local go; read -rp "Все одно додати? [y/N]: " go
+                    case "$go" in y|Y) ;; *) echo "Скасовано."; return 1 ;; esac
+                fi
             fi
             sudo mkdir -p "$RESOLVER_DIR" || return 1
             printf 'nameserver %s\n' "${servers[@]}" | sudo tee "$RESOLVER_DIR/$domain" >/dev/null || return 1

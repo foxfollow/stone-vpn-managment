@@ -9,6 +9,7 @@ struct DNSPanel: View {
     @State private var editing: String?          // домен правила, що редагується; "" = нове
     @State private var editDomain = ""
     @State private var editServers = ""
+    @State private var editAuto: Bool?           // nil — як підказує splitSuggestAuto
     @State private var customOpen = false
     @State private var customValue = ""
 
@@ -194,6 +195,9 @@ struct DNSPanel: View {
                             Button { model.removeSplit(r.domain) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                                 .buttonStyle(.borderless).help("Remove the rule")
                         }
+                        if let st = model.splitAutoState(r.domain) {
+                            Label(st, systemImage: "arrow.triangle.2.circlepath").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        }
                         ForEach(warn, id: \.self) { Text($0).font(.system(size: 10.5)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
                     }
                 }
@@ -206,7 +210,9 @@ struct DNSPanel: View {
 
     private func editor(old: String?) -> some View {
         let servers = editServers.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init)
-        let warn = editDomain.isEmpty ? [] : model.splitWarnings(domain: editDomain, servers: servers)
+        let domain = editDomain.trimmingCharacters(in: .whitespaces).lowercased()
+        let auto = model.prefs.autoSplitDNS && (editAuto ?? model.splitSuggestAuto(domain: domain, servers: servers))
+        let warn = editDomain.isEmpty ? [] : model.splitWarnings(domain: domain, servers: servers, auto: auto)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 TextField(String("corp.internal"), text: $editDomain).textFieldStyle(.roundedBorder)
@@ -221,12 +227,17 @@ struct DNSPanel: View {
                     .help("DNS of an active tunnel")
                 }
             }
+            if model.prefs.autoSplitDNS {
+                Toggle("Only while its tunnel is up", isOn: Binding(get: { auto }, set: { editAuto = $0 }))
+                    .toggleStyle(.checkbox).font(.system(size: 11))
+                    .help("The rule is removed from /etc/resolver while the tunnel carrying this DNS is down and comes back once it is up — so it can't hide the VPN's own server.")
+            }
             ForEach(warn, id: \.self) { Text($0).font(.system(size: 10.5)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
                 Button("Cancel") { editing = nil }
                 Button(old == nil ? "Add" : "Save") {
-                    model.saveSplit(old: old, domain: editDomain.trimmingCharacters(in: .whitespaces).lowercased(), servers: servers)
+                    model.saveSplit(old: old, domain: domain, servers: servers, auto: auto)
                     editing = nil
                 }
                 .buttonStyle(.borderedProminent)
@@ -241,6 +252,7 @@ struct DNSPanel: View {
     private func startEdit(_ r: (domain: String, servers: [String])?) {
         editDomain = r?.domain ?? ""
         editServers = r?.servers.joined(separator: " ") ?? ""
+        editAuto = r.map { model.splitIsAuto($0.domain) }
         editing = r?.domain ?? ""
     }
 

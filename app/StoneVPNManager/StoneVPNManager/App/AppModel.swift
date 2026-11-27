@@ -128,6 +128,10 @@ final class AppModel {
     /// Хости серверів усіх профілів (endpoint, remote, інстанс Defguard) → назва профілю:
     /// split-правило на DNS тунелю не повинне їх ловити.
     var vpnServerHosts: [String: String] = [:]
+    /// Які з `splitRules` справді лежать у /etc/resolver (решта — керовані, що чекають тунель).
+    var splitOnDisk: Set<String> = []
+    /// Набір профілів, для якого пораховано `vpnServerHosts` (перераховуємо лише при зміні).
+    @ObservationIgnored var vpnHostsKeys: Set<String> = []
     var dnsCandidates: [DNSCandidate] = []
     var helperStatus: SMAppService.Status = .notRegistered
     var helperVersion: Int?
@@ -233,6 +237,7 @@ final class AppModel {
         if loaded { notifyDiff(old: old, new: new) }
         await checkDefguardStale()
         await loadDNSCandidates()
+        if loaded { await reconcileAutoSplit(interactive: false) }
         if loaded { await checkRoutesIfDue(old: old) }
         await applyDNSFailover()
         await dropStalePrimaryDNS()
@@ -403,6 +408,10 @@ final class AppModel {
         await prepareDNS(for: p)
         busy[p.key] = String(localized: "checking the route…")
         await purgeDeadRoutes(await endpointHosts(p))
+        if prefs.autoSplitDNS {
+            busy[p.key] = String(localized: "checking split DNS…")
+            await reconcileAutoSplit(interactive: true)
+        }
         if let trap = await checkEndpointResolves(p) {
             busy[p.key] = nil
             errors[p.key] = trap
@@ -523,6 +532,8 @@ final class AppModel {
                     step("defguard-client disconnect")
                     stopping.insert(p.key)
                     try await actions.dgDown(p.name, kind: p.dgKind, cliPath: config.defguardCLI)
+                    // Тунель ліг — його split-правило знову ловить сервер (proxy для MFA).
+                    if prefs.autoSplitDNS { await refresh(); await reconcileAutoSplit(interactive: true) }
                 }
                 step("defguard-client connect")
                 try await actions.dgUp(p, code: r.code, cliPath: config.defguardCLI)
@@ -571,12 +582,14 @@ final class AppModel {
                 }
                 prefs.lastProfile[p.backend.rawValue] = "cisco:\(host)"
                 await refresh()
+                Task { await reconcileAutoSplitAfterConnect() }
                 if prefs.notifyConnected { notify(String(localized: "Connected"), "Cisco · \(host)") }
                 return true
             }
             prefs.lastProfile[p.backend.rawValue] = p.key
             reloadConfig()
             await refresh()
+            Task { await reconcileAutoSplitAfterConnect() }
             if prefs.notifyConnected { notify(String(localized: "Connected"), "\(p.backend.title) · \(prefs.display(p))") }
             return true
         } catch {
@@ -1048,14 +1061,27 @@ final class AppModel {
     }
 
     func loadSplit() {
-        splitRules = actions.splitRules()
+        refreshSplitList()
         Task { await loadVPNServerHosts() }
+    }
+
+    /// Список правил: з /etc/resolver + керовані, що чекають свій тунель.
+    func refreshSplitList() {
+        let disk = actions.splitRules()
+        splitOnDisk = Set(disk.map(\.domain))
+        var all = disk
+        if prefs.autoSplitDNS {
+            for (d, sv) in prefs.managedSplit where !splitOnDisk.contains(d) { all.append((d, sv)) }
+        }
+        splitRules = all.sorted { $0.domain < $1.domain }
     }
 
     func loadVPNServerHosts() async {
         var out: [String: String] = [:]
+        let profiles = Backend.allCases.flatMap { items(for: $0).map(\.profile) }
+        vpnHostsKeys = Set(profiles.map(\.key))
         for b in Backend.allCases {
-            for p in items(for: b).map(\.profile) {
+            for p in profiles where p.backend == b {
                 for h in await endpointHosts(p) where Parse.ipv4(h) == nil && !h.contains(":") && out[h] == nil {
                     out[h] = p.title ?? p.name
                 }
@@ -1220,7 +1246,9 @@ final class AppModel {
         if let h = dead.first(where: { Parse.splitRule(covering: $0, in: rules) != nil }),
            let r = Parse.splitRule(covering: h, in: rules) {
             openTool = "dns"
-            let msg = String(localized: "\(h) is caught by the split rule \(r.domain) → \(r.servers.joined(separator: " ")): that DNS only answers inside the tunnel, so the VPN can't find its own server. Narrow the rule to an internal subdomain or remove it (DNS → split).")
+            let msg = prefs.autoSplitDNS
+                ? String(localized: "\(h) is caught by the split rule \(r.domain) → \(r.servers.joined(separator: " ")), and it could not be lifted: that DNS only answers inside the tunnel, so the VPN can't find its own server.")
+                : String(localized: "\(h) is caught by the split rule \(r.domain) → \(r.servers.joined(separator: " ")): that DNS only answers inside the tunnel, so the VPN can't find its own server. Turn on Automatic split DNS (Settings → DNS) or narrow the rule to an internal subdomain.")
             toast = msg
             return msg
         }
@@ -1348,7 +1376,8 @@ final class AppModel {
     }
 
     /// Типові помилки split-правила (адреса інтерфейсу замість DNS, «домен» = назва інтерфейсу).
-    func splitWarnings(domain: String, servers: [String]) -> [String] {
+    /// `auto`: стан перемикача в редакторі (nil — як зараз для цього домену).
+    func splitWarnings(domain: String, servers: [String], auto: Bool? = nil) -> [String] {
         var w: [String] = []
         let ifs = Interfaces.ipv4()
         for s in servers {
@@ -1360,7 +1389,7 @@ final class AppModel {
             }
         }
         let caught = Parse.splitCoveredServers(domain: domain, servers: servers, vpnHosts: vpnServerHosts)
-        if !caught.isEmpty {
+        if !caught.isEmpty, !(auto ?? splitIsAuto(domain)) {
             let list = caught.prefix(3).map { "\($0.host) (\($0.owner))" }.joined(separator: ", ")
             w.append(String(localized: "Catches the VPN server \(list): with the tunnel down this DNS is silent and the VPN can't connect. Use an internal subdomain instead."))
         }
@@ -1372,17 +1401,31 @@ final class AppModel {
         return w
     }
 
-    func saveSplit(old: String?, domain: String, servers: [String]) {
+    func saveSplit(old: String?, domain: String, servers: [String], auto: Bool) {
         runAction("Split") {
-            if let old { try await self.actions.splitReplace(old: old, domain: domain, servers: servers) }
-            else { try await self.actions.splitAdd(domain, servers) }
+            if let old { self.prefs.managedSplit[old] = nil }
+            if auto, self.prefs.autoSplitDNS {
+                // Кероване: у /etc/resolver лише поки тунель несе цей DNS — запише/прибере reconcile.
+                self.prefs.managedSplit[domain] = servers
+                if let old, old != domain, self.splitOnDisk.contains(old) { try await self.actions.splitRemove(old) }
+                await self.reconcileAutoSplit(interactive: true)
+            } else if let old, self.splitOnDisk.contains(old) {
+                try await self.actions.splitReplace(old: old, domain: domain, servers: servers)
+            } else {
+                try await self.actions.splitAdd(domain, servers)
+            }
             self.loadSplit()
             return "*.\(domain) → \(servers.joined(separator: " "))"
         }
     }
 
     func removeSplit(_ domain: String) {
-        runAction("Split") { try await self.actions.splitRemove(domain); self.loadSplit(); return String(localized: "Removed \(domain)") }
+        runAction("Split") {
+            self.prefs.managedSplit[domain] = nil
+            if self.splitOnDisk.contains(domain) { try await self.actions.splitRemove(domain) }
+            self.loadSplit()
+            return String(localized: "Removed \(domain)")
+        }
     }
 
     // MARK: мережа

@@ -56,3 +56,47 @@ final class SplitDNSTests: XCTestCase {
         XCTAssertNil(none["nonexistent.invalid"])
     }
 }
+
+final class AutoSplitTests: XCTestCase {
+    let hosts = ["vpn.example.com": "loc-a"]
+    let rows = [RouteRow(dest: "default", gateway: "192.0.2.1", flags: "UGScg", iface: "en0"),
+                RouteRow(dest: "10.0/16", gateway: "utun5", flags: "USc", iface: "utun5")]
+
+    func testCarries() {
+        XCTAssertTrue(Parse.tunnelCarries("10.0.0.53", rows: rows))
+        XCTAssertFalse(Parse.tunnelCarries("10.9.0.53", rows: rows))
+        let full = rows + [RouteRow(dest: "0/1", gateway: "utun6", flags: "UGSc", iface: "utun6"),
+                           RouteRow(dest: "128.0/1", gateway: "utun6", flags: "UGSc", iface: "utun6")]
+        XCTAssertTrue(Parse.tunnelCarries("10.9.0.53", rows: full))
+    }
+
+    func testAdoptAndParkWhileDown() {
+        let p = Parse.autoSplitPlan(managed: [:], current: [(domain: "example.com", servers: ["10.0.0.53"]),
+                                                             (domain: "lan.test", servers: ["10.9.0.1"])],
+                                    vpnHosts: hosts, carried: { _ in false })
+        XCTAssertEqual(p.adopt, ["example.com": ["10.0.0.53"]])     // lan.test не ловить VPN — не чіпаємо
+        XCTAssertEqual(p.park, ["example.com"])
+        XCTAssertTrue(p.apply.isEmpty)
+    }
+
+    func testApplyWhenUp() {
+        let p = Parse.autoSplitPlan(managed: ["example.com": ["10.0.0.53"]], current: [],
+                                    vpnHosts: hosts, carried: { Parse.tunnelCarries($0, rows: self.rows) })
+        XCTAssertEqual(p.apply, ["example.com": ["10.0.0.53"]])
+        XCTAssertTrue(p.park.isEmpty && p.adopt.isEmpty)
+    }
+
+    func testStableAndRewrite() {
+        let up: (String) -> Bool = { _ in true }
+        XCTAssertTrue(Parse.autoSplitPlan(managed: ["example.com": ["10.0.0.53"]],
+                                          current: [(domain: "example.com", servers: ["10.0.0.53"])],
+                                          vpnHosts: hosts, carried: up).isEmpty)
+        // Сервери змінили в застосунку — переписати файл.
+        XCTAssertEqual(Parse.autoSplitPlan(managed: ["example.com": ["10.0.0.54"]],
+                                           current: [(domain: "example.com", servers: ["10.0.0.53"])],
+                                           vpnHosts: hosts, carried: up).apply, ["example.com": ["10.0.0.54"]])
+        // Лежить і файлу нема — нічого робити.
+        XCTAssertTrue(Parse.autoSplitPlan(managed: ["example.com": ["10.0.0.53"]], current: [],
+                                          vpnHosts: hosts, carried: { _ in false }).isEmpty)
+    }
+}

@@ -63,3 +63,46 @@ extension Parse {
             .map { ($0, vpnHosts[$0] ?? "") }
     }
 }
+
+/// Automatic split DNS: правило на DNS тунелю живе в /etc/resolver лише поки тунель, що несе
+/// цей DNS, піднятий. Інакше воно ловить сервер самого VPN, і той не підключається.
+public struct AutoSplitPlan: Equatable, Sendable {
+    /// Записати (тунель піднявся або сервери змінились).
+    public var apply: [String: [String]] = [:]
+    /// Прибрати з /etc/resolver (тунель лежить) — правило лишається керованим і повернеться.
+    public var park: [String] = []
+    /// Ручні правила-пастки, які відтепер керуються автоматично.
+    public var adopt: [String: [String]] = [:]
+    public var isEmpty: Bool { apply.isEmpty && park.isEmpty }
+    public init() {}
+}
+
+extension Parse {
+    /// Чи несе живий тунель адресу: точний маршрут через utun/ipsec або повний тунель (0/1, default).
+    public static func tunnelCarries(_ ip: String, rows: [RouteRow]) -> Bool {
+        tunnelIface(for: ip, rows: rows) != nil || fullTunnelCapture(of: ip, rows: rows, own: nil) != nil
+    }
+
+    /// `managed`: домен → сервери, якими керує застосунок; `current`: що зараз у /etc/resolver;
+    /// `carried`: чи досяжний DNS-сервер крізь живий тунель.
+    public static func autoSplitPlan(managed: [String: [String]],
+                                     current: [(domain: String, servers: [String])],
+                                     vpnHosts: [String: String],
+                                     carried: (String) -> Bool) -> AutoSplitPlan {
+        var plan = AutoSplitPlan()
+        var all = managed
+        for r in current where managed[r.domain] == nil && !r.servers.isEmpty
+            && !splitCoveredServers(domain: r.domain, servers: r.servers, vpnHosts: vpnHosts).isEmpty {
+            plan.adopt[r.domain] = r.servers
+            all[r.domain] = r.servers
+        }
+        let onDisk = Dictionary(current.map { ($0.domain, $0.servers) }, uniquingKeysWith: { a, _ in a })
+        for (domain, servers) in all where !servers.isEmpty {
+            let want = servers.contains(where: carried)
+            if want, onDisk[domain] != servers { plan.apply[domain] = servers }
+            if !want, onDisk[domain] != nil { plan.park.append(domain) }
+        }
+        plan.park.sort()
+        return plan
+    }
+}

@@ -235,17 +235,27 @@ which SMAppService needs for the helper; test = `swift test` in the package).
 - **Split rules are editable** (`splitReplace`: write new + remove old in one batch) and checked:
   a server that equals a local interface address (the tunnel's own IP instead of its DNS) or a
   "domain" without a dot that looks like an interface name (`utun3`) gets a warning.
-- **A split rule must not catch the VPN's own servers.** `example.com → 10.x` (the tunnel's DNS)
-  also catches `vpn.example.com` and the Defguard instance/proxy: while the tunnel is down 10.x is
+- **A split rule must not catch the VPN's own servers → Automatic split DNS** (`AppModel+AutoSplit`,
+  pref `autoSplitDNS`, default on; CLI `AUTO_SPLIT_DNS`, default 1). `example.com → 10.x` (the tunnel's
+  DNS) also catches `vpn.example.com` and the Defguard instance/proxy: while the tunnel is down 10.x is
   silent, getaddrinfo hangs (~30 s), Defguard.app shows "One or more external services are
-  unavailable" (MFA start goes through the proxy) and `defguard-client connect` hangs. Note `dig`
-  still resolves (it asks the global resolver directly, ignoring /etc/resolver) — test with `curl` or
-  `dscacheutil`. App: `vpnServerHosts` (endpoints, OpenVPN remotes, Cisco hosts, `dgInstanceURL`)
-  → warning on the rule (`Parse.splitCoveredServers`, only when all its servers are private);
-  `connect()` resolves the server hosts with a timeout (`Interfaces.resolveAll`, Defguard needs
-  endpoint *and* instance) and, if a split rule catches a dead one, fails fast with that reason.
-  CLI: `split_trap_hosts` (list/add, add asks to confirm), `split_trap_check` in `dg_up`
-  (rule's nameservers probed with `dns_probe`).
+  unavailable" (MFA start goes through the proxy) and `defguard-client connect` hangs. `dig` still
+  resolves (it asks the global resolver directly, ignoring /etc/resolver) — test with `curl`/`dscacheutil`.
+  App: managed rules (UserDefaults `managedSplit`, domain → servers; the app is the source of truth and
+  rewrites the file) live in /etc/resolver only while a live tunnel carries one of their servers
+  (`Parse.tunnelCarries`: route via utun/ipsec or full-tunnel capture, or the server is a live session's
+  DNS). `Parse.autoSplitPlan` → apply / park / adopt: an unmanaged rule that catches a VPN server
+  (`vpnServerHosts` = endpoints, OpenVPN remotes, Cisco hosts, `dgInstanceURL`; all its servers
+  private — `splitCoveredServers`) is adopted with one notification. Reconciled on every refresh
+  (helper only), before `connect()` and after a Defguard renew's down (password allowed), and after a
+  successful connect (a few retries — routes can lag "Connected"). Parked managed rules still show in
+  the split list ("waits for its tunnel"); the editor has "Only while its tunnel is up" (suggested when
+  the DNS is carried or the rule is a trap). If a trap survives (auto off / write failed), `connect()`
+  fails fast naming the rule (`checkEndpointResolves`, `Interfaces.resolveAll` with a timeout; Defguard
+  needs endpoint *and* instance). CLI has no daemon: `split_prepare` in `dg_up`/`cisco_up`/WG `up`
+  removes trap rules whose nameservers fail `dns_probe`, `split_unpark` writes them back right after
+  the connect attempt (success or not) and on EXIT; with AUTO_SPLIT_DNS=0 → `split_trap_check` refuses.
+  `vpn-up.sh` (OpenVPN) does not do this.
 - **Cmd+Tab while a window is open** (`AppSwitcherPolicy`, pref `showInAppSwitcher`, default on):
   the app switcher only lists `.regular` apps, which always also get a Dock icon — there is no
   public API for one without the other. So the policy flips to `.regular` while a titled non-panel

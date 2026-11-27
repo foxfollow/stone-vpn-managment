@@ -472,6 +472,14 @@ public final class Actions: @unchecked Sendable {
     }
     public func splitRemove(_ domain: String) async throws { _ = try await priv(.resolverRemove(domain: domain)) }
 
+    /// Automatic split DNS: записати / прибрати керовані правила одним запитом.
+    public func splitApply(_ plan: AutoSplitPlan) async throws {
+        let ops: [PrivOp] = plan.apply.sorted { $0.key < $1.key }.map { .resolverSet(domain: $0.key, servers: $0.value) }
+            + plan.park.map { .resolverRemove(domain: $0) }
+        guard !ops.isEmpty else { return }
+        _ = try await priv(ops.count == 1 ? ops[0] : .batch(ops))
+    }
+
     // MARK: Мережа
 
     public func services() async -> [NetworkService] {

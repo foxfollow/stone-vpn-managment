@@ -142,6 +142,8 @@ enum SettingsSearchIndex {
             e("dns.autoFix", String(localized: "Auto DNS Fix When No VPN Is Up"), .dns, doctor,
               ["auto fix", "repair", "orphaned", "автоматично", "ремонт", "осиротілі"]),
             e("dns.split", split, .dns, split, ["split", "resolver", "domain", "/etc/resolver", "домен", "правила"]),
+            e("dns.autoSplit", String(localized: "Automatic Split DNS"), .dns, split,
+              ["auto split", "automatic", "tunnel", "vpn server", "proxy", "автоматичний", "тунель", "сервер"]),
         ]
     }
 
