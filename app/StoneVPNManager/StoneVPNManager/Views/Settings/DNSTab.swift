@@ -65,6 +65,9 @@ struct DNSTab: View {
                 if model.splitRules.isEmpty { Text("No rules").foregroundStyle(.secondary) }
                 ForEach(model.splitRules, id: \.domain) { r in
                     LabeledContent(r.domain) { Mono(r.servers.joined(separator: " "), size: 12) }
+                    ForEach(model.splitWarnings(domain: r.domain, servers: r.servers), id: \.self) {
+                        Label($0, systemImage: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(.orange)
+                    }
                 }
                 Text("Add or remove them in the popover: DNS → Set DNS / split.").font(.system(size: 11)).foregroundStyle(.secondary)
                     .settingsAnchor("dns.split")

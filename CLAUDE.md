@@ -235,6 +235,17 @@ which SMAppService needs for the helper; test = `swift test` in the package).
 - **Split rules are editable** (`splitReplace`: write new + remove old in one batch) and checked:
   a server that equals a local interface address (the tunnel's own IP instead of its DNS) or a
   "domain" without a dot that looks like an interface name (`utun3`) gets a warning.
+- **A split rule must not catch the VPN's own servers.** `example.com → 10.x` (the tunnel's DNS)
+  also catches `vpn.example.com` and the Defguard instance/proxy: while the tunnel is down 10.x is
+  silent, getaddrinfo hangs (~30 s), Defguard.app shows "One or more external services are
+  unavailable" (MFA start goes through the proxy) and `defguard-client connect` hangs. Note `dig`
+  still resolves (it asks the global resolver directly, ignoring /etc/resolver) — test with `curl` or
+  `dscacheutil`. App: `vpnServerHosts` (endpoints, OpenVPN remotes, Cisco hosts, `dgInstanceURL`)
+  → warning on the rule (`Parse.splitCoveredServers`, only when all its servers are private);
+  `connect()` resolves the server hosts with a timeout (`Interfaces.resolveAll`, Defguard needs
+  endpoint *and* instance) and, if a split rule catches a dead one, fails fast with that reason.
+  CLI: `split_trap_hosts` (list/add, add asks to confirm), `split_trap_check` in `dg_up`
+  (rule's nameservers probed with `dns_probe`).
 - **Cmd+Tab while a window is open** (`AppSwitcherPolicy`, pref `showInAppSwitcher`, default on):
   the app switcher only lists `.regular` apps, which always also get a Dock icon — there is no
   public API for one without the other. So the policy flips to `.regular` while a titled non-panel

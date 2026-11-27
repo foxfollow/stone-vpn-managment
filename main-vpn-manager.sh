@@ -520,6 +520,14 @@ dg_up() {
         case "$go" in y|Y) ;; *) echo "Скасовано."; return 1 ;; esac
     fi
 
+    # Endpoint і URL інстансу (MFA іде через його proxy) мають резолвитись без тунелю.
+    local ep inst
+    ep=$(dg_targets | awk -F'\t' -v n="$name" '$2 == n && $3 != "-" { print $3; exit }')
+    inst=$("$cli" list --json 2>/dev/null | jq -r --arg n "$name" '
+        (.instances // []) as $i | (.locations[]?, .tunnels[]?) | select(.name == $n) | . as $l
+        | [$i[] | select(.name == $l.instance) | .url][0] // empty' 2>/dev/null | head -1)
+    split_trap_check "$ep" "$inst" || return 1
+
     echo "${B}Підключаю Defguard '$name'...${N}"
     # "Connected to …" CLI друкує, щойно віддав команду NE, — навіть якщо тунель
     # одразу впаде. Правду каже лише стан сесії, тож чекаємо на нього.
@@ -1336,17 +1344,112 @@ cmd_dns_fix() {
 # не чіпає ні Cisco, ні wg-quick — тому це єдиний стійкий спосіб.
 RESOLVER_DIR="/etc/resolver"
 
+# --- Split-правило проти сервера самого VPN ---------------------------------
+# Пастка: /etc/resolver/example.com → 10.x (DNS усередині тунелю) ловить і vpn.example.com.
+# Поки тунель лежить, 10.x мовчить, mDNSResponder висить на таймауті, і VPN не знаходить
+# власного сервера (Defguard: «One or more external services are unavailable», бо MFA іде
+# через proxy інстансу в тому ж домені; CLI-connect висить до хвилини).
+
+# host[:port] / https://host/ → host у нижньому регістрі.
+host_only() {
+    printf '%s\n' "$1" | sed -E 's#^[a-zA-Z]+://##; s#/.*##; s# .*##; s#^\[([^]]*)\].*#\1#; s#^([^:]*):[0-9]+$#\1#; s#\.$##' \
+        | tr '[:upper:]' '[:lower:]'
+}
+
+# Сервери VPN: "host<TAB>назва" — Defguard (endpoint + URL інстансу), OpenVPN remote, Cisco.
+# Кеш на запуск: defguard-client list і vpn -s hosts — по секунді.
+vpn_server_hosts() {
+    if [ -z "${_VPN_HOSTS_LOADED:-}" ]; then
+        _VPN_HOSTS=$(
+            local f cli
+            if backend_on openvpn; then
+                for f in "$OVPN_PROFILES"/*.ovpn; do
+                    [ -f "$f" ] || continue
+                    awk -v n="$(basename "$f" .ovpn)" '/^[[:space:]]*remote[[:space:]]/ { print $2 "\t" n }' "$f"
+                done
+            fi
+            if backend_on defguard && cli=$(dg_cli) && command -v jq >/dev/null 2>&1; then
+                "$cli" list --json 2>/dev/null | jq -r '
+                    (.instances // []) as $inst
+                    | (.locations[]?, .tunnels[]?) | . as $l
+                    | ((.endpoint // ""), ([$inst[] | select(.name == $l.instance) | .url][0] // ""))
+                    | select(. != "") | [., $l.name] | @tsv'
+            fi
+            backend_on cisco && cisco_hosts | awk '{ print $0 "\tCisco" }'
+        )
+        _VPN_HOSTS_LOADED=1
+    fi
+    printf '%s\n' "$_VPN_HOSTS" | while IFS=$'\t' read -r h n; do
+        [ -n "$h" ] && printf '%s\t%s\n' "$(host_only "$h")" "$n"
+    done
+}
+
+# Приватна адреса (RFC 1918, CGNAT, link-local, IPv6 ULA): такий DNS зазвичай лише в тунелі.
+ip_is_private() {
+    case "$1" in
+        10.*|192.168.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) return 0 ;;
+        100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) return 0 ;;
+        [fF][cCdD]*:*) return 0 ;;
+    esac
+    return 1
+}
+
+# Сервери VPN, які ловить правило $1 з DNS $2...: "host (назва)". Публічний DNS — пастки нема.
+split_trap_hosts() {
+    local domain sv
+    domain=$(host_only "$1"); shift
+    [ $# -gt 0 ] || return 0
+    for sv in "$@"; do ip_is_private "$sv" || return 0; done
+    vpn_server_hosts | awk -F'\t' -v d="$domain" '
+        ($1 == d || (length($1) > length(d) && substr($1, length($1) - length(d)) == "." d)) && !seen[$1]++ {
+            print $1 " (" $2 ")" }'
+}
+
+# Правило з /etc/resolver, що ловить host (найдовший суфікс, як у mDNSResponder).
+split_rule_for() {
+    local h d best=""
+    h=$(host_only "$1")
+    for f in "$RESOLVER_DIR"/*; do
+        [ -f "$f" ] || continue
+        d=$(basename "$f" | tr '[:upper:]' '[:lower:]')
+        case "$h" in "$d"|*".$d") [ ${#d} -gt ${#best} ] && best=$d ;; esac
+    done
+    [ -n "$best" ] && printf '%s\n' "$best"
+}
+
+# Перед підключенням: хост сервера ловить split-правило, чий DNS зараз мовчить → 1 + пояснення.
+split_trap_check() {
+    local h rule srv alive
+    for h in "$@"; do
+        h=$(host_only "$h"); [ -n "$h" ] || continue
+        rule=$(split_rule_for "$h") || continue
+        alive=0
+        for srv in $(awk '/^nameserver/ { print $2 }' "$RESOLVER_DIR/$rule"); do
+            dns_probe "$srv" && { alive=1; break; }
+        done
+        [ "$alive" -eq 1 ] && continue
+        echo "${R}$h ловить split-правило $rule${N} → $(awk '/^nameserver/ { printf "%s ", $2 }' "$RESOLVER_DIR/$rule")— цей DNS не відповідає."
+        echo "Він живий лише всередині тунелю, тож VPN не знаходить власного сервера."
+        echo "${D}Звузь правило до внутрішнього піддомену або прибери: ./main-vpn-manager.sh dns split rm $rule${N}"
+        return 1
+    done
+}
+
 cmd_dns_split() {
     local action="${1:-}" domain="${2:-}"
     case "$action" in
         ""|list|ls)
             echo "${B}=== Split-DNS ($RESOLVER_DIR) ===${N}"
-            local f any=0
+            local f any=0 trap_hosts
             shopt -s nullglob
             for f in "$RESOLVER_DIR"/*; do
                 any=1
                 printf "  ${G}%-28s${N} → %s\n" "$(basename "$f")" \
                     "$(awk '/^nameserver/ { printf "%s ", $2 }' "$f")"
+                # shellcheck disable=SC2046  # сервери — окремі аргументи
+                trap_hosts=$(split_trap_hosts "$(basename "$f")" $(awk '/^nameserver/ { print $2 }' "$f"))
+                [ -n "$trap_hosts" ] && printf "    ${Y}ловить сервер VPN: %s — поки тунель лежить, VPN не підключиться${N}\n" \
+                    "$(printf '%s' "$trap_hosts" | paste -sd, - | sed 's/,/, /g')"
             done
             [ "$any" -eq 1 ] || echo "  ${D}немає правил${N}"
             echo ""
@@ -1367,6 +1470,15 @@ cmd_dns_split() {
             for sv in "${servers[@]}"; do
                 [[ "$sv" =~ ^[0-9a-fA-F.:]+$ ]] || die "не схоже на IP: $sv"
             done
+            local trap_hosts; trap_hosts=$(split_trap_hosts "$domain" "${servers[@]}")
+            if [ -n "$trap_hosts" ]; then
+                echo "${Y}Правило *.$domain ловить і сервер VPN:${N}"
+                printf '%s\n' "$trap_hosts" | sed 's/^/  /'
+                echo "Поки тунель лежить, ${servers[*]} мовчить — VPN не знайде власного сервера."
+                echo "${D}Краще внутрішній піддомен (напр. int.$domain).${N}"
+                local go; read -rp "Все одно додати? [y/N]: " go
+                case "$go" in y|Y) ;; *) echo "Скасовано."; return 1 ;; esac
+            fi
             sudo mkdir -p "$RESOLVER_DIR" || return 1
             printf 'nameserver %s\n' "${servers[@]}" | sudo tee "$RESOLVER_DIR/$domain" >/dev/null || return 1
             dns_flush

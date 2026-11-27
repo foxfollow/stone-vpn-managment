@@ -125,6 +125,9 @@ final class AppModel {
     var serviceOnline: [String: Bool] = [:]
     var serviceDNS: [String: [String]] = [:]
     var splitRules: [(domain: String, servers: [String])] = []
+    /// Хости серверів усіх профілів (endpoint, remote, інстанс Defguard) → назва профілю:
+    /// split-правило на DNS тунелю не повинне їх ловити.
+    var vpnServerHosts: [String: String] = [:]
     var dnsCandidates: [DNSCandidate] = []
     var helperStatus: SMAppService.Status = .notRegistered
     var helperVersion: Int?
@@ -400,7 +403,11 @@ final class AppModel {
         await prepareDNS(for: p)
         busy[p.key] = String(localized: "checking the route…")
         await purgeDeadRoutes(await endpointHosts(p))
-        await checkEndpointResolves(p)
+        if let trap = await checkEndpointResolves(p) {
+            busy[p.key] = nil
+            errors[p.key] = trap
+            return
+        }
         busy[p.key] = nil
         var r = ConnectRequest(profile: p)
         let s = prefs.settings(for: p)
@@ -451,12 +458,13 @@ final class AppModel {
 
     /// Хости, до яких піде підключення (для перевірки мертвих host-маршрутів).
     func endpointHosts(_ p: Profile) async -> [String] {
-        switch p.backend {
+        let raw: [String] = switch p.backend {
         case .openvpn: p.remotes
         case .wireguard: await actions.wgEndpointHost(p).map { [$0] } ?? []
         case .cisco: [p.name]
-        case .defguard: p.endpoint.map { [$0] } ?? []
+        case .defguard: [p.endpoint, p.dgInstanceURL].compactMap { $0 }   // endpoint = host:port
         }
+        return raw.map(Parse.endpointHost).filter { !$0.isEmpty }
     }
 
     /// Мертвий route-fix з попередньої мережі (шлюз не on-link) — прибрати перед підключенням.
@@ -1039,7 +1047,22 @@ final class AppModel {
         }
     }
 
-    func loadSplit() { splitRules = actions.splitRules() }
+    func loadSplit() {
+        splitRules = actions.splitRules()
+        Task { await loadVPNServerHosts() }
+    }
+
+    func loadVPNServerHosts() async {
+        var out: [String: String] = [:]
+        for b in Backend.allCases {
+            for p in items(for: b).map(\.profile) {
+                for h in await endpointHosts(p) where Parse.ipv4(h) == nil && !h.contains(":") && out[h] == nil {
+                    out[h] = p.title ?? p.name
+                }
+            }
+        }
+        vpnServerHosts = out
+    }
 
     // MARK: повернення DNS після WireGuard (DNSGuard)
 
@@ -1182,20 +1205,27 @@ final class AppModel {
     }
 
     /// Адреса сервера резолвиться? Інакше підключення впаде по таймауту без пояснень.
-    private func checkEndpointResolves(_ p: Profile) async {
-        var hosts: [String]
-        switch p.backend {
-        case .wireguard: hosts = await actions.wgEndpointHost(p).map { [$0] } ?? []
-        case .openvpn: hosts = p.remotes
-        case .cisco: hosts = [String(p.name.split(separator: ":").first ?? "")]
-        case .defguard: hosts = []
+    /// Повертає помилку, якщо підключення приречене: сервер ловить split-правило на DNS,
+    /// що відповідає лише всередині тунелю (Defguard тоді висить хвилину на `connect`,
+    /// а його GUI пише «external services are unavailable»).
+    private func checkEndpointResolves(_ p: Profile) async -> String? {
+        let hosts = await endpointHosts(p).filter { Parse.ipv4($0) == nil && !$0.contains(":") }
+        guard !hosts.isEmpty else { return nil }
+        let res = await Interfaces.resolveAll(hosts, timeout: 6)
+        let dead = hosts.filter { res[$0] == nil }
+        // OpenVPN: досить одного remote. Defguard: потрібні і endpoint, і інстанс (MFA іде через його proxy).
+        guard p.backend == .defguard ? !dead.isEmpty : dead.count == hosts.count else { return nil }
+        let rules = actions.splitRules()
+        splitRules = rules
+        if let h = dead.first(where: { Parse.splitRule(covering: $0, in: rules) != nil }),
+           let r = Parse.splitRule(covering: h, in: rules) {
+            openTool = "dns"
+            let msg = String(localized: "\(h) is caught by the split rule \(r.domain) → \(r.servers.joined(separator: " ")): that DNS only answers inside the tunnel, so the VPN can't find its own server. Narrow the rule to an internal subdomain or remove it (DNS → split).")
+            toast = msg
+            return msg
         }
-        hosts = hosts.filter { !$0.isEmpty && Parse.ipv4($0) == nil }
-        guard !hosts.isEmpty else { return }
-        let ok = await Task.detached { hosts.contains { Interfaces.resolve($0) != nil } }.value
-        if !ok {
-            toast = String(localized: "\(hosts.joined(separator: ", ")) does not resolve (DNS: \(snap.network.dnsServers.joined(separator: " "))) — the connection will most likely fail. DNS → Fix or a split rule.")
-        }
+        toast = String(localized: "\(dead.joined(separator: ", ")) does not resolve (DNS: \(snap.network.dnsServers.joined(separator: " "))) — the connection will most likely fail. DNS → Fix or a split rule.")
+        return nil
     }
 
     private func loadServicesDNSIfShown() {
@@ -1328,6 +1358,11 @@ final class AppModel {
                 if let c = dnsCandidates.first(where: { $0.iface == i }) {
                     w.append(String(localized: "This tunnel's DNS: \(c.servers.joined(separator: ", ")).")) }
             }
+        }
+        let caught = Parse.splitCoveredServers(domain: domain, servers: servers, vpnHosts: vpnServerHosts)
+        if !caught.isEmpty {
+            let list = caught.prefix(3).map { "\($0.host) (\($0.owner))" }.joined(separator: ", ")
+            w.append(String(localized: "Catches the VPN server \(list): with the tunnel down this DNS is silent and the VPN can't connect. Use an internal subdomain instead."))
         }
         if !domain.contains(".") {
             w.append(domain.range(of: #"^(utun|en|bridge|lo|awdl|llw|anpi|gif|stf)\d+$"#, options: .regularExpression) != nil

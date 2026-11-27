@@ -307,11 +307,16 @@ public enum Parse {
     public static func defguardList(_ data: Data) -> [Profile] {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
         var out: [Profile] = []
+        var instances: [String: String] = [:]
+        for i in obj["instances"] as? [[String: Any]] ?? [] {
+            if let n = i["name"] as? String, let u = i["url"] as? String { instances[n] = u }
+        }
         for (kind, key) in [("location", "locations"), ("tunnel", "tunnels")] {
             for item in obj[key] as? [[String: Any]] ?? [] {
                 guard let name = item["name"] as? String, !name.isEmpty else { continue }
                 var p = Profile(backend: .defguard, name: name, endpoint: item["endpoint"] as? String)
                 p.dgKind = kind
+                p.dgInstanceURL = (item["instance"] as? String).flatMap { instances[$0] }
                 if kind == "location", (item["mfa_enabled"] as? Bool) == true {
                     p.mfa = (item["mfa_method"] as? String) ?? "yes"
                 }

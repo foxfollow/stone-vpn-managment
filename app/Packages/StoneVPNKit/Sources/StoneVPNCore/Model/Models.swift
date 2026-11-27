@@ -50,6 +50,7 @@ public struct Profile: Identifiable, Hashable, Sendable {
     public var remotes: [String] = []       // OpenVPN: хости з remote-рядків
     public var mfa: String?                 // Defguard: метод MFA або nil
     public var dgKind: String?              // Defguard: location | tunnel
+    public var dgInstanceURL: String?       // Defguard: URL інстансу (його хост теж має резолвитись до підключення)
     public var allTraffic: Bool?
 
     public var key: String { "\(backend.rawValue):\(name)" }

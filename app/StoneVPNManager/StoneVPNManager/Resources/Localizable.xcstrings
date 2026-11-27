@@ -104,6 +104,16 @@
         }
       }
     },
+    "%@ is caught by the split rule %@ → %@: that DNS only answers inside the tunnel, so the VPN can't find its own server. Narrow the rule to an internal subdomain or remove it (DNS → split)." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ ловить split-правило %2$@ → %3$@: цей DNS відповідає лише всередині тунелю, тож VPN не знаходить власного сервера. Звузь правило до внутрішнього піддомену або прибери його (DNS → split)."
+          }
+        }
+      }
+    },
     "%@ is the address of interface %@, not a DNS server." : {
       "localizations" : {
         "uk" : {
@@ -956,6 +966,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Скасувати"
+          }
+        }
+      }
+    },
+    "Catches the VPN server %@: with the tunnel down this DNS is silent and the VPN can't connect. Use an internal subdomain instead." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ловить сервер VPN %@: поки тунель лежить, цей DNS мовчить і VPN не підключиться. Візьми внутрішній піддомен."
           }
         }
       }

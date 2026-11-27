@@ -164,11 +164,13 @@ final class ParserTests: XCTestCase {
     }
 
     func testDefguardList() {
-        let json = #"{"locations":[{"name":"prod","endpoint":"dg.example.com:51820","mfa_enabled":true,"mfa_method":"totp","route_all_traffic":true}],"tunnels":[{"name":"imp","endpoint":"","route_all_traffic":false}]}"#
+        let json = #"{"instances":[{"id":1,"name":"Corp","url":"https://dg.example.com/"}],"locations":[{"name":"prod","instance":"Corp","endpoint":"dg.example.com:51820","mfa_enabled":true,"mfa_method":"totp","route_all_traffic":true}],"tunnels":[{"name":"imp","endpoint":"","route_all_traffic":false}]}"#
         let p = Parse.defguardList(Data(json.utf8))
         XCTAssertEqual(p.map(\.name), ["prod", "imp"])
         XCTAssertEqual(p[0].mfa, "totp")
+        XCTAssertEqual(p[0].dgInstanceURL, "https://dg.example.com/")
         XCTAssertEqual(p[1].dgKind, "tunnel")
+        XCTAssertNil(p[1].dgInstanceURL)
     }
 
     func testCisco() {

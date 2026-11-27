@@ -168,4 +168,35 @@ public enum Interfaces {
         guard getnameinfo(r.pointee.ai_addr, r.pointee.ai_addrlen, &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 else { return nil }
         return String(cString: buf)
     }
+
+    /// `resolve` кожного хоста паралельно, не довше `timeout`: getaddrinfo через мовчазний
+    /// resolver (split-правило на DNS лежачого тунелю) висить десятки секунд.
+    /// Результат: host → IP; хоста немає = не резолвиться (або не встиг).
+    public static func resolveAll(_ hosts: [String], timeout: Double) async -> [String: String] {
+        let hosts = Array(Set(hosts))
+        guard !hosts.isEmpty else { return [:] }
+        final class Box: @unchecked Sendable {
+            let lock = NSLock()
+            var out: [String: String] = [:]
+            var left: Int
+            var cont: CheckedContinuation<[String: String], Never>?
+            init(_ n: Int) { left = n }
+            func finish(_ host: String?, _ ip: String?) {
+                lock.lock(); defer { lock.unlock() }
+                guard let c = cont else { return }
+                if let host { left -= 1; if let ip { out[host] = ip } }
+                guard host == nil || left == 0 else { return }
+                cont = nil
+                c.resume(returning: out)
+            }
+        }
+        let box = Box(hosts.count)
+        return await withCheckedContinuation { c in
+            box.lock.lock(); box.cont = c; box.lock.unlock()
+            for h in hosts {
+                DispatchQueue.global(qos: .userInitiated).async { box.finish(h, resolve(h)) }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { box.finish(nil, nil) }
+        }
+    }
 }

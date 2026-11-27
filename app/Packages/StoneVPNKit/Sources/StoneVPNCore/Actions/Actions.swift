@@ -89,9 +89,10 @@ public final class Actions: @unchecked Sendable {
     /// шлюзу ядро теж іде через шлюз (GATEWAY у `route get <gw>`), тобто він не on-link.
     public func deadHostRoutes(_ hosts: [String]) async -> [(ip: String, gw: String)] {
         var out: [(String, String)] = []
-        for h in Set(hosts) {
-            let host = h.hasPrefix("[") ? h : (h.split(separator: ":").first.map(String.init) ?? h)
-            guard let ip = Interfaces.resolve(host) else { continue }
+        let names = Set(hosts.map(Parse.endpointHost)).filter { !$0.isEmpty }
+        let ips = await Interfaces.resolveAll(Array(names), timeout: 6)
+        for host in names {
+            guard let ip = ips[host] else { continue }
             let r = await Shell.run("/sbin/route", ["-n", "get", ip]).out
             guard let flags = Parse.firstMatch(#"flags: <([^>]*)>"#, r)?.split(separator: ",").map(String.init),
                   flags.contains("HOST"), flags.contains("STATIC"), flags.contains("GATEWAY"),
