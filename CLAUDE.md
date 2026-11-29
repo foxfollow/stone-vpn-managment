@@ -223,10 +223,12 @@ which SMAppService needs for the helper; test = `swift test` in the package).
   Cisco disconnects (ClearVPN looked guilty but only held the default). Detection: the session's IPv4
   `AdditionalRoutes` from `scutil --nc status` (`Parse.ncStatusRoutes` → `Session.declaredRoutes`) vs
   the kernel table (`Parse.missingRoutes`, scoped rows ignored); who deleted — `log show` for vpnagentd
-  once per session (`Parse.ciscoDeletedRoutes`). Cisco up and confirmed → red banner "Disconnect Cisco"
+  — in a background Task, off the refresh path, with the window starting at the session's connect /
+  the problem's first sighting, not hours back (`Parse.ciscoDeletedRoutes`); until it answers no
+  auto re-add while Cisco is up. Cisco up and confirmed → red banner "Disconnect Cisco"
   (re-adding would just be deleted again, so no fight); otherwise re-added via the helper
   (`route add -net <net> -interface utunN`; the helper accepts only a live utun/ipsec with IPv4 and
-  prefixes /8–/32) at most every 30 s, or by the banner's "Restore Routes" (password without the
+  prefixes /8–/32) at most every 30 s — in the background only via `quietActions` when `helperQuiet`, or by the banner's "Restore Routes" (password without the
   helper). The DNS-problem banner is suppressed meanwhile (Fix DNS would not help). CLI: `status`
   prints "маршрути стерто", `route restore` re-adds them. Under `pipefail` never pipe into `grep -q`
   for membership — its early exit (SIGPIPE) makes the pipeline fail.
@@ -256,20 +258,25 @@ which SMAppService needs for the helper; test = `swift test` in the package).
   silent, getaddrinfo hangs (~30 s), Defguard.app shows "One or more external services are
   unavailable" (MFA start goes through the proxy) and `defguard-client connect` hangs. `dig` still
   resolves (it asks the global resolver directly, ignoring /etc/resolver) — test with `curl`/`dscacheutil`.
-  App: managed rules (UserDefaults `managedSplit`, domain → servers; the app is the source of truth and
-  rewrites the file) live in /etc/resolver only while a live tunnel carries one of their servers
-  (`Parse.tunnelCarries`: route via utun/ipsec or full-tunnel capture, or the server is a live session's
-  DNS). `Parse.autoSplitPlan` → apply / park / adopt: an unmanaged rule that catches a VPN server
-  (`vpnServerHosts` = endpoints, OpenVPN remotes, Cisco hosts, `dgInstanceURL`; all its servers
-  private — `splitCoveredServers`) is adopted with one notification. Reconciled on every refresh
-  (helper only), before `connect()` and after a Defguard renew's down (password allowed), and after a
-  successful connect (a few retries — routes can lag "Connected"). Parked managed rules still show in
-  the split list ("waits for its tunnel"); the editor has "Only while its tunnel is up" (suggested when
-  the DNS is carried or the rule is a trap). If a trap survives (auto off / write failed), `connect()`
-  fails fast naming the rule (`checkEndpointResolves`, `Interfaces.resolveAll` with a timeout; Defguard
-  needs endpoint *and* instance). CLI has no daemon: `split_prepare` in `dg_up`/`cisco_up`/WG `up`
-  removes trap rules whose nameservers fail `dns_probe`, `split_unpark` writes them back right after
-  the connect attempt (success or not) and on EXIT; with AUTO_SPLIT_DNS=0 → `split_trap_check` refuses.
+  App: managed rules (UserDefaults `managedSplit`, domain → servers) live in /etc/resolver only while
+  a live tunnel carries one of their servers (`splitCarried`: the server is the DNS of one of *our* up
+  sessions, or `Parse.tunnelCarries` = a *specific* route via utun/ipsec; another VPN's full tunnel —
+  default, 0/1+128/1 — does not count). `Parse.autoSplitPlan` → apply / park / adopt / update / drop.
+  Park only when the rule's DNS really fails a probe (`autoSplitProbeTargets` → `probeAll`): a LAN DNS
+  on 10.x/192.168.x that answers stays. Adopt only an unmanaged rule that catches a VPN server
+  (`vpnServerHosts`, `splitCoveredServers`: all servers private) *and* whose DNS is silent, and never a
+  domain in `manualSplit` (saved with "Only while its tunnel is up" unchecked). `parkedSplit` = what
+  the app itself lifted: a managed file that vanished otherwise is a user `dns split rm` → drop; a file
+  whose servers changed (CLI `dns split add`) → take its servers (never overwrite with the stored copy).
+  Turning the setting off writes parked rules back as plain rules, then forgets managed/parked.
+  Reconciled on every refresh — background only via `quietActions` (`QuietRunner`: XPC only, never the
+  osascript password fallback) when `helperQuiet` (enabled, current version, no `helperProblem`), 5 min
+  backoff after a failure — and in `connect()` *before* the dead-route purge, after a Defguard renew's
+  down and after a successful connect (password allowed). `checkEndpointResolves` refuses only when the
+  catching rule's DNS is private and fails a probe; otherwise a toast. CLI has no daemon: `split_prepare`
+  in `dg_up`/`cisco_up`/WG `up` (Endpoint read via `sudo` when the conf is root 600) removes trap rules
+  whose nameservers fail `dns_probe`, `split_unpark` writes them back right after the connect attempt
+  (success or not) and on EXIT; with AUTO_SPLIT_DNS=0 → `split_trap_check` refuses.
   `vpn-up.sh` (OpenVPN) does not do this.
 - **Cmd+Tab while a window is open** (`AppSwitcherPolicy`, pref `showInAppSwitcher`, default on):
   the app switcher only lists `.regular` apps, which always also get a Dock icon — there is no

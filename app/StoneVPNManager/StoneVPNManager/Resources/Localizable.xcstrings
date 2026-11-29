@@ -104,6 +104,16 @@
         }
       }
     },
+    "%@ does not resolve through the split rule %@ → %@ — the connection will most likely fail." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ не резолвиться через split-правило %2$@ → %3$@ — підключення, найімовірніше, не вдасться."
+          }
+        }
+      }
+    },
     "%@ has no internet — macOS picks by service order, not by reachability." : {
       "localizations" : {
         "uk" : {
@@ -640,12 +650,12 @@
         }
       }
     },
-    "A split rule to a tunnel's DNS (example.com → 10.x) also catches the VPN's own server (vpn.example.com, the Defguard MFA proxy): while the tunnel is down that DNS is silent and the VPN can't connect. Such rules are kept in /etc/resolver only while the tunnel carrying their DNS is up — lifted before connecting, put back after. Rules that catch a VPN server are taken over automatically. In the background — only with the helper." : {
+    "A split rule to a tunnel's DNS (example.com → 10.x) also catches the VPN's own server (vpn.example.com, the Defguard MFA proxy): while the tunnel is down that DNS is silent and the VPN can't connect. Such rules are kept in /etc/resolver only while the tunnel carrying their DNS is up — lifted before connecting (only if their DNS really doesn't answer), put back after. A rule that catches a VPN server and whose DNS is silent is taken over automatically; a rule saved without “Only while its tunnel is up” is left alone. In the background — only with the helper." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Split-правило на DNS тунелю (example.com → 10.x) ловить і сервер самого VPN (vpn.example.com, MFA-proxy Defguard): поки тунель лежить, цей DNS мовчить і VPN не підключається. Такі правила тримаються в /etc/resolver лише поки тунель, що несе їхній DNS, піднятий: знімаються перед підключенням і повертаються після. Правила, що ловлять сервер VPN, беруться під керування самі. У фоні — лише з helper."
+            "value" : "Split-правило на DNS тунелю (example.com → 10.x) ловить і сервер самого VPN (vpn.example.com, MFA-proxy Defguard): поки тунель лежить, цей DNS мовчить і VPN не підключається. Такі правила тримаються в /etc/resolver лише поки тунель, що несе їхній DNS, піднятий: знімаються перед підключенням (лише якщо їхній DNS справді не відповідає) і повертаються після. Правило, що ловить сервер VPN і чий DNS мовчить, береться під керування саме; правило, збережене без «Лише поки тунель піднятий», лишається як є. У фоні — лише з helper."
           }
         }
       }
@@ -5277,6 +5287,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "helper не відповів"
+          }
+        }
+      }
+    },
+    "the helper is not available" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "helper недоступний"
           }
         }
       }

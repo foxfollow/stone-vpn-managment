@@ -42,6 +42,10 @@ final class Prefs {
     var autoSplitDNS: Bool { didSet { d.set(autoSplitDNS, forKey: "autoSplitDNS") } }
     /// Керовані split-правила: домен → сервери (у /etc/resolver лише поки тунель їх несе).
     var managedSplit: [String: [String]] { didSet { d.set(managedSplit, forKey: "managedSplit") } }
+    /// Керовані правила, які прибрав з /etc/resolver сам застосунок (решта зниклих — правка користувача).
+    var parkedSplit: [String] { didSet { d.set(parkedSplit, forKey: "parkedSplit") } }
+    /// Домени, з яких користувач зняв «лише поки тунель піднятий» — автоматика їх не адоптує.
+    var manualSplit: [String] { didSet { d.set(manualSplit, forKey: "manualSplit") } }
     /// Повертати DNS сервісів з еталону, щойно WireGuard-тунелів не лишилось.
     var dnsGuard: Bool { didSet { d.set(dnsGuard, forKey: "dnsGuard") } }
     /// Еталон: сервіс → DNS ([] = DHCP), знятий без WG-тунелів і з живим резолвером.
@@ -109,6 +113,8 @@ final class Prefs {
         dnsGuard = d.bool(forKey: "dnsGuard")
         autoSplitDNS = d.bool(forKey: "autoSplitDNS")
         managedSplit = d.dictionary(forKey: "managedSplit") as? [String: [String]] ?? [:]
+        parkedSplit = d.stringArray(forKey: "parkedSplit") ?? []
+        manualSplit = d.stringArray(forKey: "manualSplit") ?? []
         showInAppSwitcher = d.bool(forKey: "showInAppSwitcher")
         dnsBaseline = d.dictionary(forKey: "dnsBaseline") as? [String: [String]] ?? [:]
         wgDNSSeen = d.stringArray(forKey: "wgDNSSeen") ?? []

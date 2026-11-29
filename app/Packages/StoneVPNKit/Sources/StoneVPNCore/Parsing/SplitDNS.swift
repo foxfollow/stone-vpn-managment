@@ -66,43 +66,79 @@ extension Parse {
 
 /// Automatic split DNS: правило на DNS тунелю живе в /etc/resolver лише поки тунель, що несе
 /// цей DNS, піднятий. Інакше воно ловить сервер самого VPN, і той не підключається.
+///
+/// Керує лише своїми правилами: створеними з галочкою «лише поки тунель піднятий» або адоптованими
+/// пастками (ловлять сервер VPN, усі DNS приватні *і мовчать*). Правило, з якого користувач зняв
+/// галочку (`manual`), не адоптується. Паркується лише правило, чий DNS справді не відповідає
+/// (probe), — LAN-DNS на 10.x/192.168.x, що відповідає без тунелю, лишається на місці.
 public struct AutoSplitPlan: Equatable, Sendable {
-    /// Записати (тунель піднявся або сервери змінились).
+    /// Записати (тунель, що несе DNS, піднявся).
     public var apply: [String: [String]] = [:]
-    /// Прибрати з /etc/resolver (тунель лежить) — правило лишається керованим і повернеться.
+    /// Прибрати з /etc/resolver (тунель лежить, DNS мовчить) — правило повернеться.
     public var park: [String] = []
     /// Ручні правила-пастки, які відтепер керуються автоматично.
     public var adopt: [String: [String]] = [:]
+    /// Файл керованого правила змінили повз застосунок (CLI) — взяти його сервери.
+    public var update: [String: [String]] = [:]
+    /// Файл керованого правила прибрали повз застосунок — більше не керувати.
+    public var drop: [String] = []
     public var isEmpty: Bool { apply.isEmpty && park.isEmpty }
     public init() {}
 }
 
 extension Parse {
-    /// Чи несе живий тунель адресу: точний маршрут через utun/ipsec або повний тунель (0/1, default).
+    /// Чи несе живий тунель адресу: *точний* маршрут через utun/ipsec (prefix > 1). Повний тунель
+    /// чужого VPN (default, 0/1+128/1) не рахується — інакше будь-який ClearVPN/Cisco «оживляв» би
+    /// DNS лежачого тунелю. Сесії з повним тунелем покриває збіг із DNS сесії (у викликача).
     public static func tunnelCarries(_ ip: String, rows: [RouteRow]) -> Bool {
-        tunnelIface(for: ip, rows: rows) != nil || fullTunnelCapture(of: ip, rows: rows, own: nil) != nil
+        tunnelIface(for: ip, rows: rows) != nil
     }
 
-    /// `managed`: домен → сервери, якими керує застосунок; `current`: що зараз у /etc/resolver;
-    /// `carried`: чи досяжний DNS-сервер крізь живий тунель.
-    public static func autoSplitPlan(managed: [String: [String]],
+    /// Які DNS-сервери треба перевірити probe перед плануванням (див. `autoSplitPlan`).
+    public static func autoSplitProbeTargets(managed: [String: [String]], manual: Set<String>,
+                                             current: [(domain: String, servers: [String])],
+                                             vpnHosts: [String: String],
+                                             carried: (String) -> Bool) -> Set<String> {
+        var out = Set<String>()
+        for r in current where !r.servers.isEmpty && !r.servers.contains(where: carried) {
+            let isManaged = managed[r.domain] != nil
+            let trap = !isManaged && !manual.contains(r.domain)
+                && !splitCoveredServers(domain: r.domain, servers: r.servers, vpnHosts: vpnHosts).isEmpty
+            if isManaged || trap { out.formUnion(r.servers) }
+        }
+        return out
+    }
+
+    /// `managed`: домен → сервери, якими керує застосунок; `parked`: які з них прибрав сам
+    /// застосунок; `manual`: домени, з яких користувач зняв автоматику; `current`: що зараз у
+    /// /etc/resolver; `carried`: DNS-сервер несе живий тунель; `alive`: результати probe
+    /// (немає ключа = невідомо, тоді нічого не паркуємо й не адоптуємо).
+    public static func autoSplitPlan(managed: [String: [String]], parked: Set<String>, manual: Set<String>,
                                      current: [(domain: String, servers: [String])],
                                      vpnHosts: [String: String],
-                                     carried: (String) -> Bool) -> AutoSplitPlan {
+                                     carried: (String) -> Bool,
+                                     alive: [String: Bool]) -> AutoSplitPlan {
         var plan = AutoSplitPlan()
+        let onDisk = Dictionary(current.map { ($0.domain, $0.servers) }, uniquingKeysWith: { a, _ in a })
+        func silent(_ servers: [String]) -> Bool { !servers.isEmpty && servers.allSatisfy { alive[$0] == false } }
         var all = managed
-        for r in current where managed[r.domain] == nil && !r.servers.isEmpty
-            && !splitCoveredServers(domain: r.domain, servers: r.servers, vpnHosts: vpnHosts).isEmpty {
+        for r in current where managed[r.domain] == nil && !manual.contains(r.domain) && !r.servers.isEmpty
+            && !splitCoveredServers(domain: r.domain, servers: r.servers, vpnHosts: vpnHosts).isEmpty
+            && !r.servers.contains(where: carried) && silent(r.servers) {
             plan.adopt[r.domain] = r.servers
             all[r.domain] = r.servers
         }
-        let onDisk = Dictionary(current.map { ($0.domain, $0.servers) }, uniquingKeysWith: { a, _ in a })
-        for (domain, servers) in all where !servers.isEmpty {
-            let want = servers.contains(where: carried)
-            if want, onDisk[domain] != servers { plan.apply[domain] = servers }
-            if !want, onDisk[domain] != nil { plan.park.append(domain) }
+        for domain in all.keys.sorted() {
+            guard var servers = all[domain], !servers.isEmpty else { continue }
+            if let disk = onDisk[domain] {
+                if disk != servers, plan.adopt[domain] == nil { plan.update[domain] = disk; servers = disk }
+                if !servers.contains(where: carried), silent(servers) { plan.park.append(domain) }
+            } else if !parked.contains(domain) {
+                plan.drop.append(domain)
+            } else if servers.contains(where: carried) {
+                plan.apply[domain] = servers
+            }
         }
-        plan.park.sort()
         return plan
     }
 }

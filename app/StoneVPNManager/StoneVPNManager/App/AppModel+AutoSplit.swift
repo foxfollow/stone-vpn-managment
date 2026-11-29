@@ -13,7 +13,8 @@ extension AppModel {
     /// Чи досяжний DNS-сервер крізь живий тунель.
     func splitCarried() -> (String) -> Bool {
         let rows = snap.routes
-        let tunnelDNS = Set(dnsCandidates.filter { $0.kind != .fixed }.flatMap(\.servers))
+        // Лише DNS *наших* сесій: DNS чужого VPN (ClearVPN) нічого не каже про тунель правила.
+        let tunnelDNS = Set(dnsCandidates.filter { $0.kind == .tunnel }.flatMap(\.servers))
         return { tunnelDNS.contains($0) || Parse.tunnelCarries($0, rows: rows) }
     }
 
@@ -36,15 +37,26 @@ extension AppModel {
     }
 
     /// Привести /etc/resolver до стану тунелів. `interactive` — дія користувача (запит пароля
-    /// без helper допустимий); фоном — лише з helper.
+    /// без helper допустимий); фоном — лише через helper, що справді відповідає по XPC
+    /// (`quietActions` не має запасного шляху з паролем), і з паузою після невдачі.
     /// false — запис не вдався (скасований пароль тощо): не повторювати одразу.
     @discardableResult
     func reconcileAutoSplit(interactive: Bool) async -> Bool {
-        guard prefs.autoSplitDNS, interactive || helper.isEnabled else { return true }
+        guard prefs.autoSplitDNS else { return true }
+        if !interactive { guard helperQuiet, Date() > autoSplitBackoff else { return true } }
         let keys = Set(Backend.allCases.flatMap { items(for: $0).map(\.profile.key) })
         if keys != vpnHostsKeys { await loadVPNServerHosts() }
-        let plan = Parse.autoSplitPlan(managed: prefs.managedSplit, current: actions.splitRules(),
-                                       vpnHosts: vpnServerHosts, carried: splitCarried())
+        let current = actions.splitRules()
+        let carried = splitCarried()
+        let manual = Set(prefs.manualSplit)
+        let targets = Parse.autoSplitProbeTargets(managed: prefs.managedSplit, manual: manual, current: current,
+                                                  vpnHosts: vpnServerHosts, carried: carried)
+        let alive = targets.isEmpty ? [:] : await actions.probeAll(Array(targets))
+        let plan = Parse.autoSplitPlan(managed: prefs.managedSplit, parked: Set(prefs.parkedSplit), manual: manual,
+                                       current: current, vpnHosts: vpnServerHosts, carried: carried, alive: alive)
+        // Правки повз застосунок (CLI) — облік, не запис.
+        for (d, sv) in plan.update { prefs.managedSplit[d] = sv }
+        for d in plan.drop { forgetSplit(d) }
         if !plan.adopt.isEmpty {
             prefs.managedSplit.merge(plan.adopt) { _, new in new }
             notify(String(localized: "Automatic split DNS"),
@@ -53,11 +65,36 @@ extension AppModel {
         guard !plan.isEmpty else { refreshSplitList(); return true }
         defer { refreshSplitList() }
         do {
-            try await actions.splitApply(plan)
+            try await (interactive ? actions : quietActions).splitApply(plan)
+            prefs.parkedSplit.removeAll { plan.apply[$0] != nil }
+            for d in plan.park where !prefs.parkedSplit.contains(d) { prefs.parkedSplit.append(d) }
             return true
         } catch {
             if interactive { toast = String(localized: "Automatic split DNS: \(error.localizedDescription)") }
+            else { autoSplitBackoff = Date().addingTimeInterval(300) }
             return false
+        }
+    }
+
+    /// Вимкнення автоматики: запарковані правила повертаються в /etc/resolver звичайними,
+    /// інакше вони зникли б (файлу немає, а reconcile більше не працює).
+    func setAutoSplit(_ on: Bool) {
+        guard on != prefs.autoSplitDNS else { return }
+        guard !on else { prefs.autoSplitDNS = true; Task { await reconcileAutoSplit(interactive: true) }; return }
+        let parked = prefs.managedSplit.filter { !splitOnDisk.contains($0.key) }
+        Task {
+            var plan = AutoSplitPlan()
+            plan.apply = parked
+            do {
+                try await actions.splitApply(plan)
+            } catch {
+                toast = String(localized: "Automatic split DNS: \(error.localizedDescription)")
+                return                                  // лишаємо увімкненим — правила не губляться
+            }
+            prefs.autoSplitDNS = false
+            prefs.managedSplit = [:]
+            prefs.parkedSplit = []
+            refreshSplitList()
         }
     }
 

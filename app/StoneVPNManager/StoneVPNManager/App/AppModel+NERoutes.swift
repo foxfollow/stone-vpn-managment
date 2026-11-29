@@ -25,8 +25,8 @@ struct NERouteIssue: Identifiable, Equatable {
 }
 
 extension AppModel {
-    /// Повертати маршрути без пароля можна лише через helper, що знає routeNetAdd (v8).
-    var canRestoreRoutesSilently: Bool { helper.isEnabled && (helperVersion ?? 0) >= 8 }
+    /// Повертати маршрути у фоні — лише через актуальний helper (v8 знає routeNetAdd), що відповідає.
+    var canRestoreRoutesSilently: Bool { helperQuiet }
 
     func checkNERoutes() async {
         let rows = snap.routes
@@ -36,34 +36,48 @@ extension AppModel {
             guard let ifc = s.iface, let key = s.profileKey, !s.declaredRoutes.isEmpty else { continue }
             let missing = Parse.missingRoutes(s.declaredRoutes, iface: ifc, rows: rows)
             let tag = "\(key)|\(ifc)"
-            guard !missing.isEmpty else { neRouteTried[tag] = nil; continue }
+            guard !missing.isEmpty else { neRouteTried[tag] = nil; neRouteSince[tag] = nil; continue }
+            let since = neRouteSince[tag] ?? Date()
+            neRouteSince[tag] = since
             let prof = snap.profiles[.defguard]?.first { $0.key == key }
             let label = "Defguard · \(prof.map(prefs.display) ?? s.name)"
-            // Хто стер — з логу Cisco, один раз на сесію (log show ~1.5 с).
-            var byCisco = neRouteIssues.first { $0.id == key && $0.iface == ifc }?.byCisco ?? false
-            if !byCisco, !neCiscoChecked.contains(tag) {
+            let byCisco = neCiscoConfirmed.contains(tag)
+            // Хто стер — з логу Cisco, але не в шляху refresh (log show може йти секунди).
+            if ciscoUp, !byCisco, !neCiscoChecked.contains(tag) {
                 neCiscoChecked.insert(tag)
-                byCisco = await actions.ciscoDeletedRoutes(lastSeconds: 6 * 3600)
-                    .contains { $0.iface == ifc && missing.contains($0.net) }
+                lookupCiscoDeletion(tag: tag, iface: ifc, missing: missing, since: min(dgConnectedAt[s.name] ?? since, since))
             }
-            // Cisco, що сам їх стирає, стер би знову: тоді лише банер. Інакше — повернути самим.
-            if !(ciscoUp && byCisco), canRestoreRoutesSilently,
-               Date().timeIntervalSince(neRouteTried[tag] ?? .distantPast) > 30 {
+            // Cisco, що сам їх стирає (або поки це перевіряємо), стер би знову: лише банер.
+            let wait = ciscoUp && (byCisco || neCiscoLookups.contains(tag))
+            if !wait, canRestoreRoutesSilently, Date().timeIntervalSince(neRouteTried[tag] ?? .distantPast) > 30 {
                 neRouteTried[tag] = Date()
-                if (try? await actions.restoreTunnelRoutes(missing, iface: ifc)) != nil {
+                if (try? await quietActions.restoreTunnelRoutes(missing, iface: ifc)) != nil {
                     // Якщо зникнуть знову — перечитати лог: можливо, це Cisco, і тоді не воювати з ним.
                     neCiscoChecked.remove(tag)
-                    try? await actions.dnsFlush()
+                    try? await quietActions.dnsFlush()
                     toast = String(localized: "Restored the routes of \(label): \(missing.joined(separator: ", ")).")
                     continue
                 }
             }
             found.append(NERouteIssue(id: key, label: label, iface: ifc, missing: missing, ciscoUp: ciscoUp, byCisco: byCisco))
         }
-        let fresh = found.filter { f in !neRouteIssues.contains { $0.id == f.id && $0.ciscoUp == f.ciscoUp } }
+        let fresh = found.filter { f in !neRouteIssues.contains { $0.id == f.id && $0.ciscoUp == f.ciscoUp && $0.byCisco == f.byCisco } }
         neRouteIssues = found
         if prefs.notifyRoutes {
             for i in fresh { notify(String(localized: "Tunnel routes removed"), i.text) }
+        }
+    }
+
+    /// Лог vpnagentd лише від підключення сесії (або появи проблеми) — не за 6 годин; у фоні.
+    private func lookupCiscoDeletion(tag: String, iface: String, missing: [String], since: Date) {
+        neCiscoLookups.insert(tag)
+        let window = Int(min(6 * 3600, max(180, Date().timeIntervalSince(since) + 120)))
+        Task {
+            let hit = await actions.ciscoDeletedRoutes(lastSeconds: window)
+                .contains { $0.iface == iface && missing.contains($0.net) }
+            neCiscoLookups.remove(tag)
+            if hit { neCiscoConfirmed.insert(tag) }
+            await refresh()
         }
     }
 

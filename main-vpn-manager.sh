@@ -1046,8 +1046,12 @@ cmd_up() {
     [ -f "$dir/$tunnel.conf" ] || die "конфіг '$tunnel.conf' не знайдено в $dir"
 
     # Endpoint резолвить wg-quick при up — split-правило на DNS цього ж тунелю його сховає.
-    local ep; ep=$(awk -F'=' '/^[[:space:]]*Endpoint[[:space:]]*=/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' \
-        "$dir/$tunnel.conf" 2>/dev/null)
+    # Конфіги з wg-cert.sh — root 600: тоді читаємо через sudo (він і так потрібен для wg-quick).
+    # shellcheck disable=SC2016  # $2 — поле awk, не змінна shell
+    local ep conf awk_ep='/^[[:space:]]*Endpoint[[:space:]]*=/ { gsub(/[[:space:]]/, "", $2); print $2; exit }'
+    conf="$dir/$tunnel.conf"
+    if [ -r "$conf" ]; then ep=$(awk -F'=' "$awk_ep" "$conf")
+    else ep=$(sudo awk -F'=' "$awk_ep" "$conf" 2>/dev/null); fi
     split_prepare "$ep" || return 1
     echo "${B}Піднімаю WireGuard-тунель '$tunnel'...${N}"
     sudo wg-quick up "$(wg_target "$tunnel")"
@@ -1484,9 +1488,9 @@ split_trap_check() {
         h=$(host_only "$h"); [ -n "$h" ] || continue
         rule=$(split_rule_for "$h") || continue
         alive=0
-        for srv in $(awk '/^nameserver/ { print $2 }' "$RESOLVER_DIR/$rule"); do
+        while read -r srv; do
             dns_probe "$srv" && { alive=1; break; }
-        done
+        done < <(awk '/^nameserver/ { print $2 }' "$RESOLVER_DIR/$rule")
         [ "$alive" -eq 1 ] && continue
         echo "${R}$h ловить split-правило $rule${N} → $(awk '/^nameserver/ { printf "%s ", $2 }' "$RESOLVER_DIR/$rule")— цей DNS не відповідає."
         echo "Він живий лише всередині тунелю, тож VPN не знаходить власного сервера."
@@ -1545,6 +1549,8 @@ cmd_dns_split() {
         ""|list|ls)
             echo "${B}=== Split-DNS ($RESOLVER_DIR) ===${N}"
             local f any=0 trap_hosts
+            # Заповнити кеш у цьому shell: далі split_trap_hosts іде в $(...) і свій кеш губить.
+            vpn_server_hosts >/dev/null
             shopt -s nullglob
             for f in "$RESOLVER_DIR"/*; do
                 any=1
