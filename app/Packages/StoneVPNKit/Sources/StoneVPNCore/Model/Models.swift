@@ -81,6 +81,8 @@ public struct Session: Identifiable, Hashable, Sendable {
     public var elapsed: String?
     public var routes: [String] = []
     public var dnsServers: [String] = []
+    /// Маршрути, які оголосила NE-сесія (Defguard: IPv4 AdditionalRoutes), "a.b.c.d/plen".
+    public var declaredRoutes: [String] = []
 
     public var profileKey: String? { backend.map { "\($0.rawValue):\(name)" } }
     public var id: String { profileKey ?? "foreign:\(name):\(iface ?? "")" }

@@ -229,6 +229,25 @@ public final class Actions: @unchecked Sendable {
         return Parse.ncReasserts(r.out)
     }
 
+    /// Які маршрути стер Cisco за останні `seconds` (лог vpnagentd, без sudo, ~1.5 с).
+    public func ciscoDeletedRoutes(lastSeconds seconds: Int) async -> [(net: String, iface: String)] {
+        let r = await Shell.run("/usr/bin/log", ["show", "--last", "\(seconds)s", "--style", "compact", "--predicate",
+                                                 #"process == "vpnagentd" AND eventMessage CONTAINS "deleted route""#],
+                                timeout: 20)
+        return Parse.ciscoDeletedRoutes(r.out)
+    }
+
+    /// Повернути стерті маршрути NE-тунелю.
+    public func restoreTunnelRoutes(_ nets: [String], iface: String) async throws {
+        let ops: [PrivOp] = nets.compactMap { n in
+            let p = n.split(separator: "/")
+            guard p.count == 2, let plen = Int(p[1]) else { return nil }
+            return .routeNetAdd(net: String(p[0]), prefix: plen, iface: iface)
+        }
+        guard !ops.isEmpty else { return }
+        _ = try await priv(ops.count == 1 ? ops[0] : .batch(ops))
+    }
+
     /// GUI Defguard зупиняє CLI-MFA-сесію і просить код у своєму вікні — закриваємо його
     /// (тунелі живуть у системному розширенні, не в GUI). Трей-застосунок інколи ігнорує quit → SIGTERM.
     public func dgQuitGUI() async {

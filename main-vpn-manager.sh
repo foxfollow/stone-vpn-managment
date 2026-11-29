@@ -440,6 +440,45 @@ dg_gui_pid() {
 }
 
 # Один рядок статусу сесії (+ маршрути / DNS рядками нижче). $4 = endpoint або порожньо.
+# Маршрути, які оголосила сесія (IPv4 AdditionalRoutes з `scutil --nc status`), "мережа/префікс".
+# Host-маршрут на власну адресу (/32, Gateway == Destination) і default не беремо.
+dg_declared_routes() {
+    scutil --nc status "$1" 2>/dev/null | awk '
+        function plen(m,   a, i, n, b) { split(m, a, "."); n = 0
+            for (i = 1; i <= 4; i++) { b = a[i] + 0; while (b > 0) { n += b % 2; b = int(b / 2) } } return n }
+        function out() { if (d != "" && m != "") { p = plen(m); if (p > 0 && !(p == 32 && g == d)) print d "/" p }
+                         d = ""; m = ""; g = "" }
+        /IPv4 : <dictionary>/ { v4 = 1 }
+        v4 && /(Additional|Included)Routes : <array>/ { r = 1; next }
+        r && /DestinationAddress :/ { out(); d = $NF }
+        r && /SubnetMask :/        { m = $NF }
+        r && /GatewayAddress :/    { g = $NF }
+        r && /^ *} *$/ && d != ""  { out() }
+        r && /^    }/              { r = 0 }
+        END { out() }'
+}
+
+# Оголошені маршрути, яких немає в таблиці через $2 (Cisco «виправляє» таблицю і стирає їх).
+dg_missing_routes() {
+    local uuid="$1" iface="$2" net h have=" "
+    # Без конвеєра з grep -q: під pipefail ранній вихід grep (SIGPIPE) читався б як «немає».
+    for h in $(netstat -rn -f inet 2>/dev/null | awk -v i="$iface" '$NF == i && $3 !~ /I/ { print $1 }'); do
+        have+="$(net_canon "$h") "
+    done
+    for net in $(dg_declared_routes "$uuid"); do
+        case "$have" in *" $(net_canon "$net") "*) ;; *) printf '%s\n' "$net" ;; esac
+    done
+}
+
+# "10.20/23" | "10.20.0.0/23" → "10.20.0.0/23" (netstat скорочує нулі).
+net_canon() {
+    local a="${1%%/*}" p="${1#*/}" n
+    [ "$p" = "$1" ] && p=""
+    n=$(awk -F. '{ print NF }' <<< "$a")
+    while [ "$n" -lt 4 ]; do a="$a.0"; n=$((n + 1)); done
+    printf '%s/%s\n' "$a" "${p:-32}"
+}
+
 dg_status_line() {
     local st="$1" uuid="$2" name="$3" ep="${4:-}" iface addr dns routes gdns first
     case "$st" in
@@ -450,6 +489,15 @@ dg_status_line() {
             if [ "$iface" != "-" ]; then
                 routes=$(iface_routes "$iface")
                 printf "      ${D}маршрути: %s${N}\n" "${routes:-немає}"
+                local lost; lost=$(dg_missing_routes "$uuid" "$iface" | tr '\n' ' ')
+                if [ -n "${lost// /}" ]; then
+                    printf "      ${R}маршрути стерто: %s${N}— трафік і DNS тунелю йдуть повз нього\n" "$lost"
+                    if [ -n "$(cisco_connected_host 2>/dev/null)" ]; then
+                        echo "      ${D}їх стирає Cisco (його split-тунель вважає ці мережі своїми): 'down cisco', потім 'route restore'${N}"
+                    else
+                        echo "      ${D}повернути: ./main-vpn-manager.sh route restore${N}"
+                    fi
+                fi
             fi
             [ "$dns" != "-" ] || return 0
             # Supplemental для всіх доменів: зазвичай DNS тунелю — перший у резолвері.
@@ -1728,7 +1776,33 @@ route_vpn_table() {
 # default), куди реально йдуть тестові адреси, і які utun живі (мають IPv4). Не
 # чіпає маршрути навмисне: видаляти те, що встановив VPN, крихко — його чинить
 # лише опускання тунелю (це вже робить 'dns fix' / кнопка Disconnect у застосунку).
+# Повернути стерті маршрути Defguard-сесій (NE їх сам не ставить, навіть коли Cisco вже відключено).
+cmd_route_restore() {
+    backend_on defguard || die "бекенд defguard вимкнено"
+    local st uuid name iface addr dns net any=0
+    if [ -n "$(cisco_connected_host 2>/dev/null)" ]; then
+        echo "${Y}Cisco під'єднаний — він стирає маршрути в мережі свого split-тунелю знову.${N}"
+        local go; read -rp "Все одно повернути? [y/N]: " go
+        case "$go" in y|Y) ;; *) echo "Скасовано."; return 1 ;; esac
+    fi
+    while IFS=$'\t' read -r st uuid name; do
+        [ "$st" = Connected ] || continue
+        IFS=$'\t' read -r iface addr dns <<< "$(dg_info "$uuid")"
+        [ "$iface" != "-" ] || continue
+        for net in $(dg_missing_routes "$uuid" "$iface"); do
+            any=1
+            if sudo route -q -n add -net "$net" -interface "$iface" >/dev/null; then
+                echo "${G}+ $net → $iface${N} (Defguard $name)"
+            else
+                echo "${R}не вдалося: $net → $iface${N}"
+            fi
+        done
+    done <<< "$(dg_sessions)"
+    if [ "$any" -eq 0 ]; then echo "Усі маршрути Defguard на місці."; else dns_flush; fi
+}
+
 cmd_route() {
+    [ "${1:-}" = restore ] && { cmd_route_restore; return; }
     command -v route >/dev/null 2>&1 || die "route недоступний"
     echo "${B}=== Маршрут (хто несе трафік) ===${N}"
 
@@ -1997,6 +2071,7 @@ ${B}Команди:${N}
   ${G}dns fix${N} [сервери] полагодити DNS, що зник після VPN (ClearVPN тощо)
   ${G}dns split${N} ...     split-DNS: домен → свій сервер (/etc/resolver), стійко до Cisco
   ${G}route${N}             хто володіє маршрутом (default + перехоплення) + усі маршрути VPN-тунелів
+  ${G}route restore${N}     повернути маршрути Defguard, які стер інший VPN (Cisco)
   ${G}net${N}               порядок мережевих сервісів + де реально є інтернет
   ${G}net auto${N}          підняти на верх той сервіс, у якого інтернет справді є
   ${G}net top${N} <сервіс>  вручну зробити сервіс первинним (напр. "Wi-Fi")
@@ -2077,7 +2152,7 @@ case "${1:-help}" in
     down|stop)       shift; cmd_down "$@" ;;
     cert)            shift; cmd_cert "$@" ;;
     dns)             shift; cmd_dns "$@" ;;
-    route|rt)        cmd_route ;;
+    route|rt)        shift; cmd_route "$@" ;;
     net|prio)        shift; cmd_net "$@" ;;
     help|-h|--help)  cmd_help ;;
     *)               die "невідома команда '${1}'. Див. './main-vpn-manager.sh help'" ;;

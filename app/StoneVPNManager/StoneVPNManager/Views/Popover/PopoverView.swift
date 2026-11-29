@@ -154,7 +154,7 @@ struct PopoverView: View {
         } else if model.dnsGuardActive, model.busy.isEmpty {
             Banner(color: .orange, text: String(localized: "VPN disconnected — watching DNS and restoring the services' baseline servers until the resolver works."),
                    action: String(localized: "Fix Now")) { model.openTool = "dns"; Task { await model.runDNSFix() } }
-        } else if model.dnsHealthy == false, model.busy.isEmpty {
+        } else if model.dnsHealthy == false, model.busy.isEmpty, model.neRouteIssues.isEmpty {
             Banner(color: .red,
                    text: String(localized: "Resolver \(n.dnsServers.first ?? "") isn't responding — ping hangs. Fix checks orphaned DNS and bounces the service."),
                    action: String(localized: "Fix DNS")) { model.openTool = "dns"; Task { await model.runDNSFix() } }
@@ -171,6 +171,12 @@ struct PopoverView: View {
                        : p.isNotAllowed ? String(localized: "Take Over…") : String(localized: "Reinstall Helper"),
                    close: p == .notInstalled || p.isNotAllowed ? { model.dismissHelperOffer() } : nil) {
                 model.fixHelper()
+            }
+        }
+        ForEach(model.neRouteIssues) { i in
+            Banner(color: .red, text: i.text,
+                   action: i.ciscoUp && i.byCisco ? String(localized: "Disconnect Cisco") : String(localized: "Restore Routes")) {
+                model.resolveNERouteIssue(i)
             }
         }
         ForEach(model.routeIssues) { i in

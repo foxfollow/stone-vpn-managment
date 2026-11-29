@@ -144,6 +144,16 @@
         }
       }
     },
+    "%@ lost its routes (%@) — the session shows “connected”, but its traffic and DNS go nowhere." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ втратив маршрути (%2$@) — сесія «підключена», але її трафік і DNS ідуть у нікуди."
+          }
+        }
+      }
+    },
     "%@ may hold the network" : {
       "localizations" : {
         "uk" : {
@@ -295,6 +305,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@: готово"
+          }
+        }
+      }
+    },
+    "%@: routes removed" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@: маршрути стерто"
           }
         }
       }
@@ -1120,6 +1140,26 @@
         }
       }
     },
+    "Cisco removed the routes of %@ (%@): its split tunnel claims these networks, so this tunnel's traffic and DNS go nowhere. The two can't work at the same time — disconnect Cisco and the routes come back." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cisco стер маршрути %1$@ (%2$@): його split-тунель вважає ці мережі своїми, тож трафік і DNS цього тунелю йдуть у нікуди. Разом вони не працюватимуть — відключи Cisco, і маршрути повернуться."
+          }
+        }
+      }
+    },
+    "Cisco removed them while it was connected." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Їх стер Cisco, поки був підключений."
+          }
+        }
+      }
+    },
     "Close the Cisco GUI and fetch groups from the server" : {
       "localizations" : {
         "uk" : {
@@ -1656,6 +1696,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Відключити все"
+          }
+        }
+      }
+    },
+    "Disconnect Cisco" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відключити Cisco"
           }
         }
       }
@@ -3210,12 +3260,32 @@
         }
       }
     },
+    "Restore Routes" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повернути маршрути"
+          }
+        }
+      }
+    },
     "Restore the Services’ DNS as Soon as WireGuard Disconnects" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Повертати DNS сервісів, щойно WireGuard відключено"
+          }
+        }
+      }
+    },
+    "Restored the routes of %@: %@." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Маршрути %1$@ повернуто: %2$@."
           }
         }
       }
@@ -4171,6 +4241,16 @@
         }
       }
     },
+    "Tunnel routes removed" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Маршрути тунелю стерто"
+          }
+        }
+      }
+    },
     "Type" : {
       "localizations" : {
         "uk" : {
@@ -5057,6 +5137,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "відповідає"
+          }
+        }
+      }
+    },
+    "restore a VPN tunnel's routes" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "повернути маршрути VPN-тунелю"
           }
         }
       }

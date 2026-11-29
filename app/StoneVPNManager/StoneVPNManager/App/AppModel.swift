@@ -150,6 +150,10 @@ final class AppModel {
     var dnsFailover: [String]?
     /// Сервери наших VPN, які забрав повний тунель стороннього (AppModel+Routes).
     var routeIssues: [RouteIssue] = []
+    /// Сесії NE (Defguard), чиї маршрути стер інший VPN (AppModel+NERoutes).
+    var neRouteIssues: [NERouteIssue] = []
+    @ObservationIgnored var neRouteTried: [String: Date] = [:]
+    @ObservationIgnored var neCiscoChecked: Set<String> = []
     /// Сторонні VPN (Session.id), чий банер закрито хрестиком — до перезапуску.
     var foreignDismissed: Set<String> = []
     @ObservationIgnored var lastRouteCheck = Date.distantPast
@@ -236,6 +240,7 @@ final class AppModel {
         }
         if loaded { notifyDiff(old: old, new: new) }
         await checkDefguardStale()
+        await checkNERoutes()
         await loadDNSCandidates()
         if loaded { await reconcileAutoSplit(interactive: false) }
         if loaded { await checkRoutesIfDue(old: old) }
@@ -305,7 +310,7 @@ final class AppModel {
         if let f = primaryForeign, !isQuietForeign(f) { return .foreign }
         // Під час підключення/повернення DNS мертвий резолвер — очікуваний проміжний стан.
         if !busy.isEmpty || dnsGuardActive { return .busy }
-        if !dgStale.isEmpty { return .problem }
+        if !dgStale.isEmpty || !neRouteIssues.isEmpty { return .problem }
         if snap.erroredCount > 0 || dnsHealthy == false || primaryOnline == false { return .problem }
         if !routeIssues.isEmpty { return .question }
         if snap.connectingCount > 0 { return .busy }
@@ -317,6 +322,7 @@ final class AppModel {
         if tone == .foreign { return String(localized: "A foreign VPN owns the network") }
         if dnsGuardActive, busy.isEmpty { return String(localized: "Restoring DNS after VPN…") }
         if let n = dgStale.sorted().first, busy.isEmpty { return String(localized: "Defguard “\(n)”: session expired") }
+        if let i = neRouteIssues.first, busy.isEmpty { return String(localized: "\(i.label): routes removed") }
         if dnsHealthy == false, busy.isEmpty { return String(localized: "DNS problem") }
         if primaryOnline == false { return String(localized: "No internet") }
         if let i = routeIssues.first, busy.isEmpty { return String(localized: "Route in question: \(i.label)") }

@@ -215,6 +215,21 @@ which SMAppService needs for the helper; test = `swift test` in the package).
   TOTP; perform quits Defguard.app, `dgDown`, `dgUp`), and a DNS failover via the helper's
   `dnsOverride` to a live candidate / the primary service DNS. It is undone once the session is
   renewed or gone. DNS Fix does not help here and says so.
+- **Cisco deletes other tunnels' routes** (`AppModel+NERoutes`, helper protocol v8 `routeNetAdd`).
+  vpnagentd "automatically corrects the routing table" on every change and removes routes of other
+  interfaces into networks it considers its own (split-include) — log: `Routing table - fixed - deleted
+  route … <net> <mask> … utunN`. Defguard (NE) then stays Connected with only its scoped default: its
+  traffic and DNS (often the primary DNS) go out en0 and die, and NE never re-adds the routes, even after
+  Cisco disconnects (ClearVPN looked guilty but only held the default). Detection: the session's IPv4
+  `AdditionalRoutes` from `scutil --nc status` (`Parse.ncStatusRoutes` → `Session.declaredRoutes`) vs
+  the kernel table (`Parse.missingRoutes`, scoped rows ignored); who deleted — `log show` for vpnagentd
+  once per session (`Parse.ciscoDeletedRoutes`). Cisco up and confirmed → red banner "Disconnect Cisco"
+  (re-adding would just be deleted again, so no fight); otherwise re-added via the helper
+  (`route add -net <net> -interface utunN`; the helper accepts only a live utun/ipsec with IPv4 and
+  prefixes /8–/32) at most every 30 s, or by the banner's "Restore Routes" (password without the
+  helper). The DNS-problem banner is suppressed meanwhile (Fix DNS would not help). CLI: `status`
+  prints "маршрути стерто", `route restore` re-adds them. Under `pipefail` never pipe into `grep -q`
+  for membership — its early exit (SIGPIPE) makes the pipeline fail.
 - **ClearVPN in IKEv2 mode is `ipsec0`, not a utun** (personal VPN, no Setup service — only a UUID
   State service, so it is labelled via the running app: `StatusReader.foreignVPNApp`). Everything that
   meant "tunnel interface" goes through `Parse.isTunnelIface` (utun|ipsec). It owns a real `default`
