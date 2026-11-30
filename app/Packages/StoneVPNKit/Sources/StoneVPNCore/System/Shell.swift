@@ -19,7 +19,37 @@ public enum Shell {
         }
     }
 
-    public static func runSync(_ exe: String, _ args: [String] = [], stdin: String? = nil, timeout: TimeInterval = 15) -> ShellResult {
+    /// Як `run`, але скасування Task завершує процес (SIGTERM, через 2 с — SIGKILL).
+    /// Лише для дій користувача, які він може скасувати: звичайний `run` не обривають,
+    /// щоб скасований debounce не лишав знімок стану напівзібраним.
+    public static func runCancellable(_ exe: String, _ args: [String] = [], timeout: TimeInterval = 15) async -> ShellResult {
+        final class Box: @unchecked Sendable {
+            let lock = NSLock()
+            var proc: Process?
+            var cancelled = false
+            func kill() {
+                lock.lock(); let p = proc; cancelled = true; lock.unlock()
+                guard let p, p.isRunning else { return }
+                p.terminate()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 2) { if p.isRunning { Darwin.kill(p.processIdentifier, SIGKILL) } }
+            }
+            func started(_ p: Process) {
+                lock.lock(); proc = p; let c = cancelled; lock.unlock()
+                if c { kill() }
+            }
+        }
+        let box = Box()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    cont.resume(returning: runSync(exe, args, stdin: nil, timeout: timeout, started: box.started))
+                }
+            }
+        } onCancel: { box.kill() }
+    }
+
+    public static func runSync(_ exe: String, _ args: [String] = [], stdin: String? = nil, timeout: TimeInterval = 15,
+                               started: ((Process) -> Void)? = nil) -> ShellResult {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
@@ -34,6 +64,7 @@ public enum Shell {
         do { try p.run() } catch {
             return ShellResult(status: -1, out: "", err: error.localizedDescription)
         }
+        started?(p)
         if let stdin {
             signal(SIGPIPE, SIG_IGN)
             try? inp.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))

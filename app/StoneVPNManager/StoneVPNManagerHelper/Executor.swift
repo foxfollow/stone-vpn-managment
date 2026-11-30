@@ -118,6 +118,12 @@ enum Executor {
         case .routeHostDelete(let ip):
             guard isIP(ip) else { return .fail(L("invalid address: \(ip)")) }
             return run("/sbin/route", ["-q", "-n", "delete", "-host", ip])
+        case .routeNetAdd(let net, let prefix, let iface):
+            // Лише в живий тунель і не ширше /8: це повернення стертого маршруту, а не перехоплення трафіку.
+            var a4 = in_addr()
+            guard inet_pton(AF_INET, net, &a4) == 1, (8...32).contains(prefix) else { return .fail(L("invalid network: \(net)/\(String(prefix))")) }
+            guard isTunnelIface(iface) else { return .fail(L("not a live tunnel interface: \(iface)")) }
+            return run("/sbin/route", ["-q", "-n", "add", "-net", "\(net)/\(prefix)", "-interface", iface])
 
         // ── DNS ──────────────────────────────────────────────────────────────
         case .dnsSet(let svc, let servers):
@@ -301,6 +307,20 @@ enum Executor {
     static func isIP(_ s: String) -> Bool {
         var a4 = in_addr(), a6 = in6_addr()
         return inet_pton(AF_INET, s, &a4) == 1 || inet_pton(AF_INET6, s, &a6) == 1
+    }
+
+    /// utunN / ipsecN, що існує і має IPv4.
+    static func isTunnelIface(_ s: String) -> Bool {
+        guard s.range(of: #"^(utun|ipsec)[0-9]{1,4}$"#, options: .regularExpression) != nil else { return false }
+        var ifap: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifap) == 0, let first = ifap else { return false }
+        defer { freeifaddrs(ifap) }
+        var p: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = p {
+            if String(cString: cur.pointee.ifa_name) == s, cur.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_INET) { return true }
+            p = cur.pointee.ifa_next
+        }
+        return false
     }
 
     static func isDomain(_ s: String) -> Bool {

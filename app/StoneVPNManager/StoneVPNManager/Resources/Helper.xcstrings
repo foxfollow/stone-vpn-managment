@@ -353,6 +353,17 @@
         }
       }
     },
+    "invalid network: %@/%@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "невірна мережа: %1$@/%2$@"
+          }
+        }
+      }
+    },
     "invalid profile name" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -393,6 +404,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "немає сервісу: %@"
+          }
+        }
+      }
+    },
+    "not a live tunnel interface: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "не живий тунельний інтерфейс: %@"
           }
         }
       }

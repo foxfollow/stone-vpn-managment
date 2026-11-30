@@ -2,6 +2,7 @@ import Foundation
 import ServiceManagement
 import UserNotifications
 import StoneVPNShared
+import StoneVPNCore
 
 /// Що не так із зареєстрованим helper-ом. Поки проблема є, кожна привілейована дія питає пароль.
 enum HelperProblem: Equatable {
@@ -145,3 +146,18 @@ extension AppModel {
         updateHelperProblem()
     }
 }
+
+/// Runner для фонової роботи: лише XPC до демона, без запасного шляху з паролем
+/// (HelperClient.run при збої XPC іде в osascript — у фоні це запит пароля нізвідки).
+struct QuietRunner: PrivilegedRunner {
+    let helper: HelperClient
+    func run(_ op: PrivOp) async -> PrivResult {
+        await helper.readIfAvailable(op) ?? PrivResult(ok: false, output: String(localized: "the helper is not available"))
+    }
+}
+
+extension AppModel {
+    /// Helper актуальний і відповідає — фонові дії можна робити без пароля.
+    var helperQuiet: Bool { helper.isEnabled && (helperVersion ?? 0) >= HelperConst.version && helperProblem == nil }
+}
+

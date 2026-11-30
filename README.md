@@ -88,7 +88,7 @@ EdDSA signature. Full walkthrough (first launch, helper, backends, uninstall):
 |---|---|
 | **Four VPNs, one switchboard** | WireGuard (`wg-quick`), OpenVPN (Homebrew `openvpn` — writes routes correctly, unlike the GUI), Defguard with MFA, Cisco Secure Client with in-app login and Duo push. Favourites, aliases, last used. |
 | **DNS doctor** | Detects a dead resolver, purges entries of dead tunnels, bounces the service so macOS really recomputes DNS — and says so when a live-but-broken VPN is the problem. |
-| **Primary DNS & split DNS** | Choose whose resolver answers first (WireGuard, Cisco, Defguard, system); `/etc/resolver` rules edited in place with sanity checks. |
+| **Primary DNS & split DNS** | Choose whose resolver answers first (WireGuard, Cisco, Defguard, system); `/etc/resolver` rules edited in place with sanity checks; automatic split DNS keeps a rule to a tunnel's DNS only while that tunnel is up, so it can't hide the VPN's own server. |
 | **DNS guard after WireGuard** | `wg-quick` leaves its DNS on every service; the app remembers each service's baseline and restores it. |
 | **Route-fix & VPN-in-VPN** | Host routes to VPN servers via the LAN gateway, per profile; stale routes from a previous network are purged before every connect. |
 | **Network priority** | Real per-interface reachability; put the service that actually has internet on top (Auto). |

@@ -84,12 +84,32 @@
         }
       }
     },
+    "%@ catches a VPN server — the rule now applies only while its tunnel is up." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ ловить сервер VPN — відтепер правило діє лише поки його тунель піднятий."
+          }
+        }
+      }
+    },
     "%@ does not resolve (DNS: %@) — the connection will most likely fail. DNS → Fix or a split rule." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@ не резолвиться (DNS: %2$@) — підключення, найімовірніше, не вдасться. DNS → Fix або split-правило."
+          }
+        }
+      }
+    },
+    "%@ does not resolve through the split rule %@ → %@ — the connection will most likely fail." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ не резолвиться через split-правило %2$@ → %3$@ — підключення, найімовірніше, не вдасться."
           }
         }
       }
@@ -104,12 +124,42 @@
         }
       }
     },
+    "%@ is caught by the split rule %@ → %@, and it could not be lifted: that DNS only answers inside the tunnel, so the VPN can't find its own server." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ ловить split-правило %2$@ → %3$@, і зняти його не вдалося: цей DNS відповідає лише всередині тунелю, тож VPN не знаходить власного сервера."
+          }
+        }
+      }
+    },
+    "%@ is caught by the split rule %@ → %@: that DNS only answers inside the tunnel, so the VPN can't find its own server. Turn on Automatic split DNS (Settings → DNS) or narrow the rule to an internal subdomain." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ ловить split-правило %2$@ → %3$@: цей DNS відповідає лише всередині тунелю, тож VPN не знаходить власного сервера. Увімкни автоматичний split DNS (Налаштування → DNS) або звузь правило до внутрішнього піддомену."
+          }
+        }
+      }
+    },
     "%@ is the address of interface %@, not a DNS server." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@ — адреса інтерфейсу %2$@, а не DNS-сервер."
+          }
+        }
+      }
+    },
+    "%@ lost its routes (%@) — the session shows “connected”, but its traffic and DNS go nowhere." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ втратив маршрути (%2$@) — сесія «підключена», але її трафік і DNS ідуть у нікуди."
           }
         }
       }
@@ -265,6 +315,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@: готово"
+          }
+        }
+      }
+    },
+    "%@: routes removed" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@: маршрути стерто"
           }
         }
       }
@@ -590,6 +650,16 @@
         }
       }
     },
+    "A split rule to a tunnel's DNS (example.com → 10.x) also catches the VPN's own server (vpn.example.com, the Defguard MFA proxy): while the tunnel is down that DNS is silent and the VPN can't connect. Such rules are kept in /etc/resolver only while the tunnel carrying their DNS is up — lifted before connecting (only if their DNS really doesn't answer), put back after. A rule that catches a VPN server and whose DNS is silent is taken over automatically; a rule saved without “Only while its tunnel is up” is left alone. In the background — only with the helper." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split-правило на DNS тунелю (example.com → 10.x) ловить і сервер самого VPN (vpn.example.com, MFA-proxy Defguard): поки тунель лежить, цей DNS мовчить і VPN не підключається. Такі правила тримаються в /etc/resolver лише поки тунель, що несе їхній DNS, піднятий: знімаються перед підключенням (лише якщо їхній DNS справді не відповідає) і повертаються після. Правило, що ловить сервер VPN і чий DNS мовчить, береться під керування саме; правило, збережене без «Лише поки тунель піднятий», лишається як є. У фоні — лише з helper."
+          }
+        }
+      }
+    },
     "Accept" : {
       "localizations" : {
         "uk" : {
@@ -900,6 +970,36 @@
         }
       }
     },
+    "Automatic Split DNS" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Автоматичний split DNS"
+          }
+        }
+      }
+    },
+    "Automatic split DNS" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Автоматичний split DNS"
+          }
+        }
+      }
+    },
+    "Automatic split DNS: %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Автоматичний split DNS: %@"
+          }
+        }
+      }
+    },
     "Automatically Check for Updates" : {
       "localizations" : {
         "uk" : {
@@ -956,6 +1056,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Скасувати"
+          }
+        }
+      }
+    },
+    "Catches the VPN server %@: with the tunnel down this DNS is silent and the VPN can't connect. Use an internal subdomain instead." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ловить сервер VPN %@: поки тунель лежить, цей DNS мовчить і VPN не підключиться. Візьми внутрішній піддомен."
           }
         }
       }
@@ -1036,6 +1146,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cisco тримає одну сесію: підключення сюди відключить %@ — вікно підключення спершу перепитає."
+          }
+        }
+      }
+    },
+    "Cisco removed the routes of %@ (%@): its split tunnel claims these networks, so this tunnel's traffic and DNS go nowhere. The two can't work at the same time — disconnect Cisco and the routes come back." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cisco стер маршрути %1$@ (%2$@): його split-тунель вважає ці мережі своїми, тож трафік і DNS цього тунелю йдуть у нікуди. Разом вони не працюватимуть — відключи Cisco, і маршрути повернуться."
+          }
+        }
+      }
+    },
+    "Cisco removed them while it was connected." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Їх стер Cisco, поки був підключений."
           }
         }
       }
@@ -1156,6 +1286,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Таймаут підключення"
+          }
+        }
+      }
+    },
+    "Connection to %@ cancelled" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Підключення до %@ скасовано"
           }
         }
       }
@@ -1576,6 +1716,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Відключити все"
+          }
+        }
+      }
+    },
+    "Disconnect Cisco" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Відключити Cisco"
           }
         }
       }
@@ -2490,6 +2640,16 @@
         }
       }
     },
+    "Only while its tunnel is up" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Лише поки тунель піднятий"
+          }
+        }
+      }
+    },
     "Open Defguard.app" : {
       "localizations" : {
         "uk" : {
@@ -3120,12 +3280,32 @@
         }
       }
     },
+    "Restore Routes" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повернути маршрути"
+          }
+        }
+      }
+    },
     "Restore the Services’ DNS as Soon as WireGuard Disconnects" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Повертати DNS сервісів, щойно WireGuard відключено"
+          }
+        }
+      }
+    },
+    "Restored the routes of %@: %@." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Маршрути %1$@ повернуто: %2$@."
           }
         }
       }
@@ -3871,6 +4051,16 @@
         }
       }
     },
+    "The rule is removed from /etc/resolver while the tunnel carrying this DNS is down and comes back once it is up — so it can't hide the VPN's own server." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поки тунель, що несе цей DNS, лежить, правило прибирається з /etc/resolver і повертається, щойно він піднявся, — тож не ховає сервер самого VPN."
+          }
+        }
+      }
+    },
     "The server offers no group choice" : {
       "localizations" : {
         "uk" : {
@@ -4067,6 +4257,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Тунель упав"
+          }
+        }
+      }
+    },
+    "Tunnel routes removed" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Маршрути тунелю стерто"
           }
         }
       }
@@ -4351,12 +4551,42 @@
         }
       }
     },
+    "auto · active while its tunnel is up" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "авто · діє, поки тунель піднятий"
+          }
+        }
+      }
+    },
+    "auto · waits for its tunnel" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "авто · чекає на свій тунель"
+          }
+        }
+      }
+    },
     "cancelled" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "скасовано"
+          }
+        }
+      }
+    },
+    "cancelling…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "скасовую…"
           }
         }
       }
@@ -4407,6 +4637,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "перевірка DNS…"
+          }
+        }
+      }
+    },
+    "checking split DNS…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "перевіряю split DNS…"
           }
         }
       }
@@ -4931,6 +5171,16 @@
         }
       }
     },
+    "restore a VPN tunnel's routes" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "повернути маршрути VPN-тунелю"
+          }
+        }
+      }
+    },
     "retrying" : {
       "localizations" : {
         "uk" : {
@@ -5057,6 +5307,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "helper не відповів"
+          }
+        }
+      }
+    },
+    "the helper is not available" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "helper недоступний"
           }
         }
       }

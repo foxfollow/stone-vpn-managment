@@ -322,8 +322,10 @@ cisco_up() {
     fi
 
     purge_dead_host_route "$host"
+    split_prepare "$host" || return 1
     echo "${B}Підключаю Cisco до $host...${N}"
     "$cli" connect "$host"
+    split_unpark
     cur=$(cisco_connected_host)
     if [ -n "$cur" ]; then
         echo "${G}● Cisco під'єднано до $cur${N}"
@@ -438,6 +440,45 @@ dg_gui_pid() {
 }
 
 # Один рядок статусу сесії (+ маршрути / DNS рядками нижче). $4 = endpoint або порожньо.
+# Маршрути, які оголосила сесія (IPv4 AdditionalRoutes з `scutil --nc status`), "мережа/префікс".
+# Host-маршрут на власну адресу (/32, Gateway == Destination) і default не беремо.
+dg_declared_routes() {
+    scutil --nc status "$1" 2>/dev/null | awk '
+        function plen(m,   a, i, n, b) { split(m, a, "."); n = 0
+            for (i = 1; i <= 4; i++) { b = a[i] + 0; while (b > 0) { n += b % 2; b = int(b / 2) } } return n }
+        function out() { if (d != "" && m != "") { p = plen(m); if (p > 0 && !(p == 32 && g == d)) print d "/" p }
+                         d = ""; m = ""; g = "" }
+        /IPv4 : <dictionary>/ { v4 = 1 }
+        v4 && /(Additional|Included)Routes : <array>/ { r = 1; next }
+        r && /DestinationAddress :/ { out(); d = $NF }
+        r && /SubnetMask :/        { m = $NF }
+        r && /GatewayAddress :/    { g = $NF }
+        r && /^ *} *$/ && d != ""  { out() }
+        r && /^    }/              { r = 0 }
+        END { out() }'
+}
+
+# Оголошені маршрути, яких немає в таблиці через $2 (Cisco «виправляє» таблицю і стирає їх).
+dg_missing_routes() {
+    local uuid="$1" iface="$2" net h have=" "
+    # Без конвеєра з grep -q: під pipefail ранній вихід grep (SIGPIPE) читався б як «немає».
+    for h in $(netstat -rn -f inet 2>/dev/null | awk -v i="$iface" '$NF == i && $3 !~ /I/ { print $1 }'); do
+        have+="$(net_canon "$h") "
+    done
+    for net in $(dg_declared_routes "$uuid"); do
+        case "$have" in *" $(net_canon "$net") "*) ;; *) printf '%s\n' "$net" ;; esac
+    done
+}
+
+# "10.20/23" | "10.20.0.0/23" → "10.20.0.0/23" (netstat скорочує нулі).
+net_canon() {
+    local a="${1%%/*}" p="${1#*/}" n
+    [ "$p" = "$1" ] && p=""
+    n=$(awk -F. '{ print NF }' <<< "$a")
+    while [ "$n" -lt 4 ]; do a="$a.0"; n=$((n + 1)); done
+    printf '%s/%s\n' "$a" "${p:-32}"
+}
+
 dg_status_line() {
     local st="$1" uuid="$2" name="$3" ep="${4:-}" iface addr dns routes gdns first
     case "$st" in
@@ -448,6 +489,15 @@ dg_status_line() {
             if [ "$iface" != "-" ]; then
                 routes=$(iface_routes "$iface")
                 printf "      ${D}маршрути: %s${N}\n" "${routes:-немає}"
+                local lost; lost=$(dg_missing_routes "$uuid" "$iface" | tr '\n' ' ')
+                if [ -n "${lost// /}" ]; then
+                    printf "      ${R}маршрути стерто: %s${N}— трафік і DNS тунелю йдуть повз нього\n" "$lost"
+                    if [ -n "$(cisco_connected_host 2>/dev/null)" ]; then
+                        echo "      ${D}їх стирає Cisco (його split-тунель вважає ці мережі своїми): 'down cisco', потім 'route restore'${N}"
+                    else
+                        echo "      ${D}повернути: ./main-vpn-manager.sh route restore${N}"
+                    fi
+                fi
             fi
             [ "$dns" != "-" ] || return 0
             # Supplemental для всіх доменів: зазвичай DNS тунелю — перший у резолвері.
@@ -520,11 +570,22 @@ dg_up() {
         case "$go" in y|Y) ;; *) echo "Скасовано."; return 1 ;; esac
     fi
 
+    # Endpoint і URL інстансу (MFA іде через його proxy) мають резолвитись без тунелю.
+    local ep inst
+    ep=$(dg_targets | awk -F'\t' -v n="$name" '$2 == n && $3 != "-" { print $3; exit }')
+    inst=$("$cli" list --json 2>/dev/null | jq -r --arg n "$name" '
+        (.instances // []) as $i | (.locations[]?, .tunnels[]?) | select(.name == $n) | . as $l
+        | [$i[] | select(.name == $l.instance) | .url][0] // empty' 2>/dev/null | head -1)
+    split_prepare "$ep" "$inst" || return 1
+
     echo "${B}Підключаю Defguard '$name'...${N}"
     # "Connected to …" CLI друкує, щойно віддав команду NE, — навіть якщо тунель
     # одразу впаде. Правду каже лише стан сесії, тож чекаємо на нього.
     "$cli" "${args[@]}" "$@" || die "defguard-client connect завершився з помилкою"
-    if ! dg_wait "$name" Connected; then
+    local up=0
+    dg_wait "$name" Connected || up=1
+    split_unpark
+    if [ "$up" -ne 0 ]; then
         echo "${R}Сесія '$name' не піднялась${N} (стан: $(dg_session "$name" | cut -f1))."
         echo "${D}Причина з боку розширення: /usr/bin/log show --last 5m --predicate 'eventMessage CONTAINS \"$name\"' | grep -i error${N}"
         return 1
@@ -984,8 +1045,19 @@ cmd_up() {
     local dir; dir=$(wg_config_dir) || die "директорію конфігів WireGuard не знайдено (${WG_DIRS[*]})"
     [ -f "$dir/$tunnel.conf" ] || die "конфіг '$tunnel.conf' не знайдено в $dir"
 
+    # Endpoint резолвить wg-quick при up — split-правило на DNS цього ж тунелю його сховає.
+    # Конфіги з wg-cert.sh — root 600: тоді читаємо через sudo (він і так потрібен для wg-quick).
+    # shellcheck disable=SC2016  # $2 — поле awk, не змінна shell
+    local ep conf awk_ep='/^[[:space:]]*Endpoint[[:space:]]*=/ { gsub(/[[:space:]]/, "", $2); print $2; exit }'
+    conf="$dir/$tunnel.conf"
+    if [ -r "$conf" ]; then ep=$(awk -F'=' "$awk_ep" "$conf")
+    else ep=$(sudo awk -F'=' "$awk_ep" "$conf" 2>/dev/null); fi
+    split_prepare "$ep" || return 1
     echo "${B}Піднімаю WireGuard-тунель '$tunnel'...${N}"
     sudo wg-quick up "$(wg_target "$tunnel")"
+    local rc=$?
+    split_unpark
+    return "$rc"
 }
 
 # Опустити один елемент меню down: wg:<name> | openvpn | ovpn:<id> | cisco | dg:<назва|all>.
@@ -1336,17 +1408,164 @@ cmd_dns_fix() {
 # не чіпає ні Cisco, ні wg-quick — тому це єдиний стійкий спосіб.
 RESOLVER_DIR="/etc/resolver"
 
+# --- Split-правило проти сервера самого VPN ---------------------------------
+# Пастка: /etc/resolver/example.com → 10.x (DNS усередині тунелю) ловить і vpn.example.com.
+# Поки тунель лежить, 10.x мовчить, mDNSResponder висить на таймауті, і VPN не знаходить
+# власного сервера (Defguard: «One or more external services are unavailable», бо MFA іде
+# через proxy інстансу в тому ж домені; CLI-connect висить до хвилини).
+
+# host[:port] / https://host/ → host у нижньому регістрі.
+host_only() {
+    printf '%s\n' "$1" | sed -E 's#^[a-zA-Z]+://##; s#/.*##; s# .*##; s#^\[([^]]*)\].*#\1#; s#^([^:]*):[0-9]+$#\1#; s#\.$##' \
+        | tr '[:upper:]' '[:lower:]'
+}
+
+# Сервери VPN: "host<TAB>назва" — Defguard (endpoint + URL інстансу), OpenVPN remote, Cisco.
+# Кеш на запуск: defguard-client list і vpn -s hosts — по секунді.
+vpn_server_hosts() {
+    if [ -z "${_VPN_HOSTS_LOADED:-}" ]; then
+        _VPN_HOSTS=$(
+            local f cli
+            if backend_on openvpn; then
+                for f in "$OVPN_PROFILES"/*.ovpn; do
+                    [ -f "$f" ] || continue
+                    awk -v n="$(basename "$f" .ovpn)" '/^[[:space:]]*remote[[:space:]]/ { print $2 "\t" n }' "$f"
+                done
+            fi
+            if backend_on defguard && cli=$(dg_cli) && command -v jq >/dev/null 2>&1; then
+                "$cli" list --json 2>/dev/null | jq -r '
+                    (.instances // []) as $inst
+                    | (.locations[]?, .tunnels[]?) | . as $l
+                    | ((.endpoint // ""), ([$inst[] | select(.name == $l.instance) | .url][0] // ""))
+                    | select(. != "") | [., $l.name] | @tsv'
+            fi
+            backend_on cisco && cisco_hosts | awk '{ print $0 "\tCisco" }'
+        )
+        _VPN_HOSTS_LOADED=1
+    fi
+    printf '%s\n' "$_VPN_HOSTS" | while IFS=$'\t' read -r h n; do
+        [ -n "$h" ] && printf '%s\t%s\n' "$(host_only "$h")" "$n"
+    done
+}
+
+# Приватна адреса (RFC 1918, CGNAT, link-local, IPv6 ULA): такий DNS зазвичай лише в тунелі.
+ip_is_private() {
+    case "$1" in
+        10.*|192.168.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) return 0 ;;
+        100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) return 0 ;;
+        [fF][cCdD]*:*) return 0 ;;
+    esac
+    return 1
+}
+
+# Сервери VPN, які ловить правило $1 з DNS $2...: "host (назва)". Публічний DNS — пастки нема.
+split_trap_hosts() {
+    local domain sv
+    domain=$(host_only "$1"); shift
+    [ $# -gt 0 ] || return 0
+    for sv in "$@"; do ip_is_private "$sv" || return 0; done
+    vpn_server_hosts | awk -F'\t' -v d="$domain" '
+        ($1 == d || (length($1) > length(d) && substr($1, length($1) - length(d)) == "." d)) && !seen[$1]++ {
+            print $1 " (" $2 ")" }'
+}
+
+# Правило з /etc/resolver, що ловить host (найдовший суфікс, як у mDNSResponder).
+split_rule_for() {
+    local h d best=""
+    h=$(host_only "$1")
+    for f in "$RESOLVER_DIR"/*; do
+        [ -f "$f" ] || continue
+        d=$(basename "$f" | tr '[:upper:]' '[:lower:]')
+        case "$h" in "$d"|*".$d") [ ${#d} -gt ${#best} ] && best=$d ;; esac
+    done
+    [ -n "$best" ] && printf '%s\n' "$best"
+}
+
+# Перед підключенням: хост сервера ловить split-правило, чий DNS зараз мовчить → 1 + пояснення.
+split_trap_check() {
+    local h rule srv alive
+    for h in "$@"; do
+        h=$(host_only "$h"); [ -n "$h" ] || continue
+        rule=$(split_rule_for "$h") || continue
+        alive=0
+        while read -r srv; do
+            dns_probe "$srv" && { alive=1; break; }
+        done < <(awk '/^nameserver/ { print $2 }' "$RESOLVER_DIR/$rule")
+        [ "$alive" -eq 1 ] && continue
+        echo "${R}$h ловить split-правило $rule${N} → $(awk '/^nameserver/ { printf "%s ", $2 }' "$RESOLVER_DIR/$rule")— цей DNS не відповідає."
+        echo "Він живий лише всередині тунелю, тож VPN не знаходить власного сервера."
+        echo "${D}Увімкни AUTO_SPLIT_DNS=1 (config.env), звузь правило до внутрішнього піддомену або прибери: ./main-vpn-manager.sh dns split rm $rule${N}"
+        return 1
+    done
+}
+
+# Automatic split DNS (config.env AUTO_SPLIT_DNS, за замовчуванням увімкнено): правило-пастку
+# на час підключення знімаємо, а щойно тунель піднявся (він і несе цей DNS) — повертаємо.
+# CLI не живе між запусками, тож правило повертається завжди: і після невдачі, і на виході
+# (EXIT-trap) — конфігурація користувача лишається такою, як була.
+split_auto_on() { case "${AUTO_SPLIT_DNS:-1}" in 0|no|off|false|NO|OFF) return 1 ;; esac; return 0; }
+
+_SPLIT_PARKED=""
+split_park() {
+    local h rule srv alive servers
+    for h in "$@"; do
+        h=$(host_only "$h"); [ -n "$h" ] || continue
+        rule=$(split_rule_for "$h") || continue
+        case $'\n'"$_SPLIT_PARKED" in *$'\n'"$rule "*) continue ;; esac
+        servers=$(awk '/^nameserver/ { printf "%s ", $2 }' "$RESOLVER_DIR/$rule")
+        alive=0
+        for srv in $servers; do dns_probe "$srv" && { alive=1; break; }; done
+        [ "$alive" -eq 1 ] && continue
+        echo "${Y}split-правило $rule → ${servers}ловить $h, а цей DNS живий лише в тунелі — знімаю на час підключення${N}"
+        sudo rm -f "$RESOLVER_DIR/$rule" || return 1
+        [ -z "$_SPLIT_PARKED" ] && trap 'split_unpark' EXIT
+        _SPLIT_PARKED+="$rule ${servers% }"$'\n'
+    done
+    [ -z "$_SPLIT_PARKED" ] || dns_flush
+}
+
+split_unpark() {
+    local rule servers
+    [ -n "$_SPLIT_PARKED" ] || return 0
+    while read -r rule servers; do
+        [ -n "$rule" ] || continue
+        # shellcheck disable=SC2086  # сервери — окремі рядки nameserver
+        if printf 'nameserver %s\n' $servers | sudo tee "$RESOLVER_DIR/$rule" >/dev/null; then
+            echo "${G}split-правило $rule повернуто${N}"
+        else
+            echo "${R}не вдалося повернути $RESOLVER_DIR/$rule${N}: ./main-vpn-manager.sh dns split add $rule $servers"
+        fi
+    done <<< "$_SPLIT_PARKED"
+    _SPLIT_PARKED=""
+    dns_flush
+}
+
+# Перед підключенням до хостів $@: auto — зняти пастки, інакше відмовити з поясненням.
+split_prepare() { if split_auto_on; then split_park "$@"; else split_trap_check "$@"; fi; }
+
 cmd_dns_split() {
     local action="${1:-}" domain="${2:-}"
     case "$action" in
         ""|list|ls)
             echo "${B}=== Split-DNS ($RESOLVER_DIR) ===${N}"
-            local f any=0
+            local f any=0 trap_hosts
+            # Заповнити кеш у цьому shell: далі split_trap_hosts іде в $(...) і свій кеш губить.
+            vpn_server_hosts >/dev/null
             shopt -s nullglob
             for f in "$RESOLVER_DIR"/*; do
                 any=1
                 printf "  ${G}%-28s${N} → %s\n" "$(basename "$f")" \
                     "$(awk '/^nameserver/ { printf "%s ", $2 }' "$f")"
+                # shellcheck disable=SC2046  # сервери — окремі аргументи
+                trap_hosts=$(split_trap_hosts "$(basename "$f")" $(awk '/^nameserver/ { print $2 }' "$f"))
+                if [ -n "$trap_hosts" ]; then
+                    trap_hosts=$(printf '%s' "$trap_hosts" | paste -sd, - | sed 's/,/, /g')
+                    if split_auto_on; then
+                        printf "    ${D}ловить сервер VPN: %s — 'up' знімає його на час підключення (AUTO_SPLIT_DNS)${N}\n" "$trap_hosts"
+                    else
+                        printf "    ${Y}ловить сервер VPN: %s — поки тунель лежить, VPN не підключиться${N}\n" "$trap_hosts"
+                    fi
+                fi
             done
             [ "$any" -eq 1 ] || echo "  ${D}немає правил${N}"
             echo ""
@@ -1367,6 +1586,19 @@ cmd_dns_split() {
             for sv in "${servers[@]}"; do
                 [[ "$sv" =~ ^[0-9a-fA-F.:]+$ ]] || die "не схоже на IP: $sv"
             done
+            local trap_hosts; trap_hosts=$(split_trap_hosts "$domain" "${servers[@]}")
+            if [ -n "$trap_hosts" ]; then
+                echo "${Y}Правило *.$domain ловить і сервер VPN:${N}"
+                printf '%s\n' "$trap_hosts" | sed 's/^/  /'
+                echo "Поки тунель лежить, ${servers[*]} мовчить — VPN не знайде власного сервера."
+                if split_auto_on; then
+                    echo "${D}'up' зніматиме правило на час підключення (AUTO_SPLIT_DNS); застосунок — так само.${N}"
+                else
+                    echo "${D}Краще внутрішній піддомен (напр. int.$domain) або AUTO_SPLIT_DNS=1.${N}"
+                    local go; read -rp "Все одно додати? [y/N]: " go
+                    case "$go" in y|Y) ;; *) echo "Скасовано."; return 1 ;; esac
+                fi
+            fi
             sudo mkdir -p "$RESOLVER_DIR" || return 1
             printf 'nameserver %s\n' "${servers[@]}" | sudo tee "$RESOLVER_DIR/$domain" >/dev/null || return 1
             dns_flush
@@ -1550,7 +1782,33 @@ route_vpn_table() {
 # default), куди реально йдуть тестові адреси, і які utun живі (мають IPv4). Не
 # чіпає маршрути навмисне: видаляти те, що встановив VPN, крихко — його чинить
 # лише опускання тунелю (це вже робить 'dns fix' / кнопка Disconnect у застосунку).
+# Повернути стерті маршрути Defguard-сесій (NE їх сам не ставить, навіть коли Cisco вже відключено).
+cmd_route_restore() {
+    backend_on defguard || die "бекенд defguard вимкнено"
+    local st uuid name iface addr dns net any=0
+    if [ -n "$(cisco_connected_host 2>/dev/null)" ]; then
+        echo "${Y}Cisco під'єднаний — він стирає маршрути в мережі свого split-тунелю знову.${N}"
+        local go; read -rp "Все одно повернути? [y/N]: " go
+        case "$go" in y|Y) ;; *) echo "Скасовано."; return 1 ;; esac
+    fi
+    while IFS=$'\t' read -r st uuid name; do
+        [ "$st" = Connected ] || continue
+        IFS=$'\t' read -r iface addr dns <<< "$(dg_info "$uuid")"
+        [ "$iface" != "-" ] || continue
+        for net in $(dg_missing_routes "$uuid" "$iface"); do
+            any=1
+            if sudo route -q -n add -net "$net" -interface "$iface" >/dev/null; then
+                echo "${G}+ $net → $iface${N} (Defguard $name)"
+            else
+                echo "${R}не вдалося: $net → $iface${N}"
+            fi
+        done
+    done <<< "$(dg_sessions)"
+    if [ "$any" -eq 0 ]; then echo "Усі маршрути Defguard на місці."; else dns_flush; fi
+}
+
 cmd_route() {
+    [ "${1:-}" = restore ] && { cmd_route_restore; return; }
     command -v route >/dev/null 2>&1 || die "route недоступний"
     echo "${B}=== Маршрут (хто несе трафік) ===${N}"
 
@@ -1819,6 +2077,7 @@ ${B}Команди:${N}
   ${G}dns fix${N} [сервери] полагодити DNS, що зник після VPN (ClearVPN тощо)
   ${G}dns split${N} ...     split-DNS: домен → свій сервер (/etc/resolver), стійко до Cisco
   ${G}route${N}             хто володіє маршрутом (default + перехоплення) + усі маршрути VPN-тунелів
+  ${G}route restore${N}     повернути маршрути Defguard, які стер інший VPN (Cisco)
   ${G}net${N}               порядок мережевих сервісів + де реально є інтернет
   ${G}net auto${N}          підняти на верх той сервіс, у якого інтернет справді є
   ${G}net top${N} <сервіс>  вручну зробити сервіс первинним (напр. "Wi-Fi")
@@ -1899,7 +2158,7 @@ case "${1:-help}" in
     down|stop)       shift; cmd_down "$@" ;;
     cert)            shift; cmd_cert "$@" ;;
     dns)             shift; cmd_dns "$@" ;;
-    route|rt)        cmd_route ;;
+    route|rt)        shift; cmd_route "$@" ;;
     net|prio)        shift; cmd_net "$@" ;;
     help|-h|--help)  cmd_help ;;
     *)               die "невідома команда '${1}'. Див. './main-vpn-manager.sh help'" ;;

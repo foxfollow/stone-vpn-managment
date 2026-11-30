@@ -102,6 +102,11 @@ final class AppModel {
     @ObservationIgnored let helper = HelperClient()
     @ObservationIgnored lazy var reader = StatusReader(priv: helper)
     @ObservationIgnored lazy var actions = Actions(runner: helper, reader: helper)
+    /// Фонові дії: лише через живий helper, ніколи не питають пароль.
+    @ObservationIgnored lazy var quietActions = Actions(runner: QuietRunner(helper: helper), reader: helper)
+    @ObservationIgnored var autoSplitBackoff = Date.distantPast
+    /// Поточне підключення з вікна Connect (Cancel його скасовує).
+    @ObservationIgnored var connectTask: Task<Void, Never>?
 
     var config = RepoConfig()
     var snap = Snapshot()
@@ -125,6 +130,13 @@ final class AppModel {
     var serviceOnline: [String: Bool] = [:]
     var serviceDNS: [String: [String]] = [:]
     var splitRules: [(domain: String, servers: [String])] = []
+    /// Хости серверів усіх профілів (endpoint, remote, інстанс Defguard) → назва профілю:
+    /// split-правило на DNS тунелю не повинне їх ловити.
+    var vpnServerHosts: [String: String] = [:]
+    /// Які з `splitRules` справді лежать у /etc/resolver (решта — керовані, що чекають тунель).
+    var splitOnDisk: Set<String> = []
+    /// Набір профілів, для якого пораховано `vpnServerHosts` (перераховуємо лише при зміні).
+    @ObservationIgnored var vpnHostsKeys: Set<String> = []
     var dnsCandidates: [DNSCandidate] = []
     var helperStatus: SMAppService.Status = .notRegistered
     var helperVersion: Int?
@@ -143,6 +155,13 @@ final class AppModel {
     var dnsFailover: [String]?
     /// Сервери наших VPN, які забрав повний тунель стороннього (AppModel+Routes).
     var routeIssues: [RouteIssue] = []
+    /// Сесії NE (Defguard), чиї маршрути стер інший VPN (AppModel+NERoutes).
+    var neRouteIssues: [NERouteIssue] = []
+    @ObservationIgnored var neRouteTried: [String: Date] = [:]
+    @ObservationIgnored var neCiscoChecked: Set<String> = []
+    @ObservationIgnored var neCiscoConfirmed: Set<String> = []
+    @ObservationIgnored var neCiscoLookups: Set<String> = []
+    @ObservationIgnored var neRouteSince: [String: Date] = [:]
     /// Сторонні VPN (Session.id), чий банер закрито хрестиком — до перезапуску.
     var foreignDismissed: Set<String> = []
     @ObservationIgnored var lastRouteCheck = Date.distantPast
@@ -168,7 +187,7 @@ final class AppModel {
     @ObservationIgnored private var guardNoHelperNotified = false
     @ObservationIgnored private var reassertTimes: [Date] = []
     @ObservationIgnored private var reassertNotified = false
-    @ObservationIgnored private var dgConnectedAt: [String: Date] = [:]
+    @ObservationIgnored var dgConnectedAt: [String: Date] = [:]
     @ObservationIgnored private var lastStaleCheck = Date.distantPast
     @ObservationIgnored private var lastStaleLog = Date.distantPast
     @ObservationIgnored private var failoverPrev: [String]?
@@ -229,7 +248,9 @@ final class AppModel {
         }
         if loaded { notifyDiff(old: old, new: new) }
         await checkDefguardStale()
+        await checkNERoutes()
         await loadDNSCandidates()
+        if loaded { await reconcileAutoSplit(interactive: false) }
         if loaded { await checkRoutesIfDue(old: old) }
         await applyDNSFailover()
         await dropStalePrimaryDNS()
@@ -297,7 +318,7 @@ final class AppModel {
         if let f = primaryForeign, !isQuietForeign(f) { return .foreign }
         // Під час підключення/повернення DNS мертвий резолвер — очікуваний проміжний стан.
         if !busy.isEmpty || dnsGuardActive { return .busy }
-        if !dgStale.isEmpty { return .problem }
+        if !dgStale.isEmpty || !neRouteIssues.isEmpty { return .problem }
         if snap.erroredCount > 0 || dnsHealthy == false || primaryOnline == false { return .problem }
         if !routeIssues.isEmpty { return .question }
         if snap.connectingCount > 0 { return .busy }
@@ -309,6 +330,7 @@ final class AppModel {
         if tone == .foreign { return String(localized: "A foreign VPN owns the network") }
         if dnsGuardActive, busy.isEmpty { return String(localized: "Restoring DNS after VPN…") }
         if let n = dgStale.sorted().first, busy.isEmpty { return String(localized: "Defguard “\(n)”: session expired") }
+        if let i = neRouteIssues.first, busy.isEmpty { return String(localized: "\(i.label): routes removed") }
         if dnsHealthy == false, busy.isEmpty { return String(localized: "DNS problem") }
         if primaryOnline == false { return String(localized: "No internet") }
         if let i = routeIssues.first, busy.isEmpty { return String(localized: "Route in question: \(i.label)") }
@@ -398,9 +420,18 @@ final class AppModel {
         errors[p.key] = nil
         busy[p.key] = String(localized: "checking DNS…")
         await prepareDNS(for: p)
+        // Спершу зняти пастку: інакше purge нижче чекає таймаут резолву і не знаходить мертвий маршрут.
+        if prefs.autoSplitDNS {
+            busy[p.key] = String(localized: "checking split DNS…")
+            await reconcileAutoSplit(interactive: true)
+        }
         busy[p.key] = String(localized: "checking the route…")
         await purgeDeadRoutes(await endpointHosts(p))
-        await checkEndpointResolves(p)
+        if let trap = await checkEndpointResolves(p) {
+            busy[p.key] = nil
+            errors[p.key] = trap
+            return
+        }
         busy[p.key] = nil
         var r = ConnectRequest(profile: p)
         let s = prefs.settings(for: p)
@@ -451,12 +482,13 @@ final class AppModel {
 
     /// Хости, до яких піде підключення (для перевірки мертвих host-маршрутів).
     func endpointHosts(_ p: Profile) async -> [String] {
-        switch p.backend {
+        let raw: [String] = switch p.backend {
         case .openvpn: p.remotes
         case .wireguard: await actions.wgEndpointHost(p).map { [$0] } ?? []
         case .cisco: [p.name]
-        case .defguard: p.endpoint.map { [$0] } ?? []
+        case .defguard: [p.endpoint, p.dgInstanceURL].compactMap { $0 }   // endpoint = host:port
         }
+        return raw.map(Parse.endpointHost).filter { !$0.isEmpty }
     }
 
     /// Мертвий route-fix з попередньої мережі (шлюз не on-link) — прибрати перед підключенням.
@@ -467,6 +499,54 @@ final class AppModel {
             let log = try await actions.purgeDeadHostRoutes(hosts)
             if !log.isEmpty { toast = log.joined(separator: "\n") }
         } catch { toast = String(localized: "Could not remove a dead route: \(error.localizedDescription)") }
+    }
+
+    /// Підключення з вікна Connect — у задачі, яку Cancel (або ✕ вікна) може скасувати.
+    func startConnect(_ r: ConnectRequest, done: @escaping @MainActor (Bool) -> Void) {
+        connectTask?.cancel()
+        connectTask = Task {
+            let ok = await perform(r)
+            connectTask = nil
+            done(ok)
+        }
+    }
+
+    /// Cancel посеред підключення: не лише закрити вікно, а й зупинити процес (`vpn connect`,
+    /// `defguard-client connect`, openvpn) і прибрати напівпідняту сесію — інакше живий `vpn`
+    /// тримає агент Cisco, і наступне підключення падає з «Another … application acquired it».
+    func cancelConnect() {
+        connectTask?.cancel()
+    }
+
+    /// Прибирання після скасування. Окрема задача: успадковане скасування обірвало б і його.
+    private func cleanUpCancelled(_ r: ConnectRequest) async {
+        let p = r.profile
+        busy[p.key] = String(localized: "cancelling…")
+        stopping.insert(p.key)
+        await Task { @MainActor in
+            await refresh()
+            let ses = snap.session(for: p.key)
+            switch p.backend {
+            case .wireguard:
+                if ses != nil {
+                    var prof = p
+                    if prof.path == nil, let d = snap.wgDir { prof.path = "\(d)/\(p.name).conf" }
+                    try? await actions.wgDown(prof)
+                }
+            case .openvpn:
+                if let pid = ses?.pid { try? await actions.ovpnDown(pid: pid) }
+            case .defguard:
+                if let st = await actions.dgSessionState(p.name), st != "Disconnected" {
+                    try? await actions.dgDown(p.name, kind: p.dgKind, cliPath: config.defguardCLI)
+                }
+            case .cisco:
+                await actions.ciscoAbort(host: r.hostKey)
+            }
+            await refresh()
+        }.value
+        stopping.remove(p.key)
+        busy[p.key] = nil
+        toast = String(localized: "Connection to \(prefs.display(p)) cancelled")
     }
 
     /// Власне підключення (з панелі або напряму). true = успіх.
@@ -490,6 +570,7 @@ final class AppModel {
                     if prefs.rememberGateway, !r.gateway.isEmpty { config.setState("LAST_GATEWAY", r.gateway) }
                 }
             }
+            try Task.checkCancellation()
             switch p.backend {
             case .wireguard:
                 step("wg-quick up")
@@ -515,6 +596,8 @@ final class AppModel {
                     step("defguard-client disconnect")
                     stopping.insert(p.key)
                     try await actions.dgDown(p.name, kind: p.dgKind, cliPath: config.defguardCLI)
+                    // Тунель ліг — його split-правило знову ловить сервер (proxy для MFA).
+                    if prefs.autoSplitDNS { await refresh(); await reconcileAutoSplit(interactive: true) }
                 }
                 step("defguard-client connect")
                 try await actions.dgUp(p, code: r.code, cliPath: config.defguardCLI)
@@ -554,6 +637,7 @@ final class AppModel {
                         }
                     }
                 }
+                try Task.checkCancellation()
                 // «Без MFA» — лише після успіху: «Login failed» приходить ще до Duo.
                 prefs.ciscoMFA[k] = usedMFA
                 if prefs.rememberUser, !r.username.isEmpty { prefs.ciscoUsers[k] = r.username }
@@ -563,14 +647,20 @@ final class AppModel {
                 }
                 prefs.lastProfile[p.backend.rawValue] = "cisco:\(host)"
                 await refresh()
+                Task { await reconcileAutoSplitAfterConnect() }
                 if prefs.notifyConnected { notify(String(localized: "Connected"), "Cisco · \(host)") }
                 return true
             }
+            try Task.checkCancellation()
             prefs.lastProfile[p.backend.rawValue] = p.key
             reloadConfig()
             await refresh()
+            Task { await reconcileAutoSplitAfterConnect() }
             if prefs.notifyConnected { notify(String(localized: "Connected"), "\(p.backend.title) · \(prefs.display(p))") }
             return true
+        } catch is CancellationError {
+            await cleanUpCancelled(r)
+            return false
         } catch {
             if r.reconnect { stopping.remove(p.key) }
             errors[p.key] = error.localizedDescription
@@ -1039,7 +1129,35 @@ final class AppModel {
         }
     }
 
-    func loadSplit() { splitRules = actions.splitRules() }
+    func loadSplit() {
+        refreshSplitList()
+        Task { await loadVPNServerHosts() }
+    }
+
+    /// Список правил: з /etc/resolver + керовані, що чекають свій тунель.
+    func refreshSplitList() {
+        let disk = actions.splitRules()
+        splitOnDisk = Set(disk.map(\.domain))
+        var all = disk
+        if prefs.autoSplitDNS {
+            for (d, sv) in prefs.managedSplit where !splitOnDisk.contains(d) { all.append((d, sv)) }
+        }
+        splitRules = all.sorted { $0.domain < $1.domain }
+    }
+
+    func loadVPNServerHosts() async {
+        var out: [String: String] = [:]
+        let profiles = Backend.allCases.flatMap { items(for: $0).map(\.profile) }
+        vpnHostsKeys = Set(profiles.map(\.key))
+        for b in Backend.allCases {
+            for p in profiles where p.backend == b {
+                for h in await endpointHosts(p) where Parse.ipv4(h) == nil && !h.contains(":") && out[h] == nil {
+                    out[h] = p.title ?? p.name
+                }
+            }
+        }
+        vpnServerHosts = out
+    }
 
     // MARK: повернення DNS після WireGuard (DNSGuard)
 
@@ -1182,20 +1300,37 @@ final class AppModel {
     }
 
     /// Адреса сервера резолвиться? Інакше підключення впаде по таймауту без пояснень.
-    private func checkEndpointResolves(_ p: Profile) async {
-        var hosts: [String]
-        switch p.backend {
-        case .wireguard: hosts = await actions.wgEndpointHost(p).map { [$0] } ?? []
-        case .openvpn: hosts = p.remotes
-        case .cisco: hosts = [String(p.name.split(separator: ":").first ?? "")]
-        case .defguard: hosts = []
+    /// Повертає помилку, якщо підключення приречене: сервер ловить split-правило на DNS,
+    /// що відповідає лише всередині тунелю (Defguard тоді висить хвилину на `connect`,
+    /// а його GUI пише «external services are unavailable»).
+    private func checkEndpointResolves(_ p: Profile) async -> String? {
+        let hosts = await endpointHosts(p).filter { Parse.ipv4($0) == nil && !$0.contains(":") }
+        guard !hosts.isEmpty else { return nil }
+        let res = await Interfaces.resolveAll(hosts, timeout: 6)
+        let dead = hosts.filter { res[$0] == nil }
+        // OpenVPN: досить одного remote. Defguard: потрібні і endpoint, і інстанс (MFA іде через його proxy).
+        guard p.backend == .defguard ? !dead.isEmpty : dead.count == hosts.count else { return nil }
+        let rules = actions.splitRules()
+        refreshSplitList()
+        if let h = dead.first(where: { Parse.splitRule(covering: $0, in: rules) != nil }),
+           let r = Parse.splitRule(covering: h, in: rules) {
+            openTool = "dns"
+            // Жорстка відмова — лише коли DNS правила приватні й справді мовчать; повільний,
+            // але живий DNS — лише попередження, підключення йде далі.
+            let probes = r.servers.allSatisfy { Parse.isPrivateIPv4($0) || Parse.isPrivateIPv6($0) }
+                ? await actions.probeAll(r.servers) : [:]
+            guard !probes.isEmpty, !probes.values.contains(true) else {
+                toast = String(localized: "\(h) does not resolve through the split rule \(r.domain) → \(r.servers.joined(separator: " ")) — the connection will most likely fail.")
+                return nil
+            }
+            let msg = prefs.autoSplitDNS
+                ? String(localized: "\(h) is caught by the split rule \(r.domain) → \(r.servers.joined(separator: " ")), and it could not be lifted: that DNS only answers inside the tunnel, so the VPN can't find its own server.")
+                : String(localized: "\(h) is caught by the split rule \(r.domain) → \(r.servers.joined(separator: " ")): that DNS only answers inside the tunnel, so the VPN can't find its own server. Turn on Automatic split DNS (Settings → DNS) or narrow the rule to an internal subdomain.")
+            toast = msg
+            return msg
         }
-        hosts = hosts.filter { !$0.isEmpty && Parse.ipv4($0) == nil }
-        guard !hosts.isEmpty else { return }
-        let ok = await Task.detached { hosts.contains { Interfaces.resolve($0) != nil } }.value
-        if !ok {
-            toast = String(localized: "\(hosts.joined(separator: ", ")) does not resolve (DNS: \(snap.network.dnsServers.joined(separator: " "))) — the connection will most likely fail. DNS → Fix or a split rule.")
-        }
+        toast = String(localized: "\(dead.joined(separator: ", ")) does not resolve (DNS: \(snap.network.dnsServers.joined(separator: " "))) — the connection will most likely fail. DNS → Fix or a split rule.")
+        return nil
     }
 
     private func loadServicesDNSIfShown() {
@@ -1318,7 +1453,8 @@ final class AppModel {
     }
 
     /// Типові помилки split-правила (адреса інтерфейсу замість DNS, «домен» = назва інтерфейсу).
-    func splitWarnings(domain: String, servers: [String]) -> [String] {
+    /// `auto`: стан перемикача в редакторі (nil — як зараз для цього домену).
+    func splitWarnings(domain: String, servers: [String], auto: Bool? = nil) -> [String] {
         var w: [String] = []
         let ifs = Interfaces.ipv4()
         for s in servers {
@@ -1329,6 +1465,11 @@ final class AppModel {
                     w.append(String(localized: "This tunnel's DNS: \(c.servers.joined(separator: ", ")).")) }
             }
         }
+        let caught = Parse.splitCoveredServers(domain: domain, servers: servers, vpnHosts: vpnServerHosts)
+        if !caught.isEmpty, !(auto ?? splitIsAuto(domain)) {
+            let list = caught.prefix(3).map { "\($0.host) (\($0.owner))" }.joined(separator: ", ")
+            w.append(String(localized: "Catches the VPN server \(list): with the tunnel down this DNS is silent and the VPN can't connect. Use an internal subdomain instead."))
+        }
         if !domain.contains(".") {
             w.append(domain.range(of: #"^(utun|en|bridge|lo|awdl|llw|anpi|gif|stf)\d+$"#, options: .regularExpression) != nil
                      ? String(localized: "“\(domain)” is an interface name, not a domain: the rule only catches names *.\(domain)")
@@ -1337,17 +1478,48 @@ final class AppModel {
         return w
     }
 
-    func saveSplit(old: String?, domain: String, servers: [String]) {
+    func saveSplit(old: String?, domain: String, servers: [String], auto: Bool) {
         runAction("Split") {
-            if let old { try await self.actions.splitReplace(old: old, domain: domain, servers: servers) }
-            else { try await self.actions.splitAdd(domain, servers) }
+            if let old, old != domain {
+                if self.splitOnDisk.contains(old) { try await self.actions.splitRemove(old) }
+                self.forgetSplit(old)
+            }
+            if auto, self.prefs.autoSplitDNS {
+                // Кероване: файл лише поки тунель несе цей DNS. Зараз не несе — одразу «запарковане».
+                self.prefs.manualSplit.removeAll { $0 == domain }
+                self.prefs.managedSplit[domain] = servers
+                if servers.contains(where: self.splitCarried()) {
+                    try await self.actions.splitAdd(domain, servers)
+                    self.prefs.parkedSplit.removeAll { $0 == domain }
+                } else {
+                    if self.splitOnDisk.contains(domain) { try await self.actions.splitRemove(domain) }
+                    if !self.prefs.parkedSplit.contains(domain) { self.prefs.parkedSplit.append(domain) }
+                }
+            } else {
+                // Галочку знято — звичайне правило, і автоматика його більше не адоптує.
+                self.forgetSplit(domain)
+                if !self.prefs.manualSplit.contains(domain) { self.prefs.manualSplit.append(domain) }
+                try await self.actions.splitAdd(domain, servers)
+            }
             self.loadSplit()
             return "*.\(domain) → \(servers.joined(separator: " "))"
         }
     }
 
     func removeSplit(_ domain: String) {
-        runAction("Split") { try await self.actions.splitRemove(domain); self.loadSplit(); return String(localized: "Removed \(domain)") }
+        runAction("Split") {
+            if self.splitOnDisk.contains(domain) { try await self.actions.splitRemove(domain) }
+            self.forgetSplit(domain)
+            self.prefs.manualSplit.removeAll { $0 == domain }
+            self.loadSplit()
+            return String(localized: "Removed \(domain)")
+        }
+    }
+
+    /// Прибрати домен з обліку автоматики (керовані / запарковані).
+    func forgetSplit(_ domain: String) {
+        prefs.managedSplit[domain] = nil
+        prefs.parkedSplit.removeAll { $0 == domain }
     }
 
     // MARK: мережа

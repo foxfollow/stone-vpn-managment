@@ -121,7 +121,9 @@ public final class StatusReader: @unchecked Sendable {
             for nc in list where nc.state != "Disconnected" {
                 var ses = Session(backend: .defguard, name: nc.name, state: nc.state == "Connected" ? .up : .connecting(nil))
                 if nc.state == "Connected" {
-                    let info = Parse.ncStatus(await Shell.run("/usr/sbin/scutil", ["--nc", "status", nc.uuid]).out)
+                    let st = await Shell.run("/usr/sbin/scutil", ["--nc", "status", nc.uuid]).out
+                    let info = Parse.ncStatus(st)
+                    ses.declaredRoutes = Parse.ncStatusRoutes(st)
                     ses.iface = info.iface
                     ses.address = info.address
                     ses.dnsServers = info.dns

@@ -89,9 +89,10 @@ public final class Actions: @unchecked Sendable {
     /// шлюзу ядро теж іде через шлюз (GATEWAY у `route get <gw>`), тобто він не on-link.
     public func deadHostRoutes(_ hosts: [String]) async -> [(ip: String, gw: String)] {
         var out: [(String, String)] = []
-        for h in Set(hosts) {
-            let host = h.hasPrefix("[") ? h : (h.split(separator: ":").first.map(String.init) ?? h)
-            guard let ip = Interfaces.resolve(host) else { continue }
+        let names = Set(hosts.map(Parse.endpointHost)).filter { !$0.isEmpty }
+        let ips = await Interfaces.resolveAll(Array(names), timeout: 6)
+        for host in names {
+            guard let ip = ips[host] else { continue }
             let r = await Shell.run("/sbin/route", ["-n", "get", ip]).out
             guard let flags = Parse.firstMatch(#"flags: <([^>]*)>"#, r)?.split(separator: ",").map(String.init),
                   flags.contains("HOST"), flags.contains("STATIC"), flags.contains("GATEWAY"),
@@ -174,7 +175,11 @@ public final class Actions: @unchecked Sendable {
         progress(String(localized: "TLS handshake", bundle: .module))
         let fail = try NSRegularExpression(pattern: Parse.ovpnFailPattern)
         for _ in 0..<timeout {
-            try await Task.sleep(for: .seconds(1))
+            do { try await Task.sleep(for: .seconds(1)) } catch {
+                // Скасовано (Cancel у вікні) — не лишати openvpn у retry-циклі.
+                if let pid = ovpnPid(p.name) { _ = await runner.run(.ovpnStop(pid: pid)) }
+                throw error
+            }
             var t = try? String(contentsOfFile: log, encoding: .utf8)
             if t == nil { t = await reader.readIfAvailable(.readLog(path: log))?.output }
             guard let t else { continue }
@@ -228,6 +233,25 @@ public final class Actions: @unchecked Sendable {
         return Parse.ncReasserts(r.out)
     }
 
+    /// Які маршрути стер Cisco за останні `seconds` (лог vpnagentd, без sudo, ~1.5 с).
+    public func ciscoDeletedRoutes(lastSeconds seconds: Int) async -> [(net: String, iface: String)] {
+        let r = await Shell.run("/usr/bin/log", ["show", "--last", "\(seconds)s", "--style", "compact", "--predicate",
+                                                 #"process == "vpnagentd" AND eventMessage CONTAINS "deleted route""#],
+                                timeout: 20)
+        return Parse.ciscoDeletedRoutes(r.out)
+    }
+
+    /// Повернути стерті маршрути NE-тунелю.
+    public func restoreTunnelRoutes(_ nets: [String], iface: String) async throws {
+        let ops: [PrivOp] = nets.compactMap { n in
+            let p = n.split(separator: "/")
+            guard p.count == 2, let plen = Int(p[1]) else { return nil }
+            return .routeNetAdd(net: String(p[0]), prefix: plen, iface: iface)
+        }
+        guard !ops.isEmpty else { return }
+        _ = try await priv(ops.count == 1 ? ops[0] : .batch(ops))
+    }
+
     /// GUI Defguard зупиняє CLI-MFA-сесію і просить код у своєму вікні — закриваємо його
     /// (тунелі живуть у системному розширенні, не в GUI). Трей-застосунок інколи ігнорує quit → SIGTERM.
     public func dgQuitGUI() async {
@@ -247,7 +271,8 @@ public final class Actions: @unchecked Sendable {
         var args = ["connect", p.name]
         if p.dgKind == "tunnel" { args.append("--tunnel") }
         if let code, !code.isEmpty { args += ["--code", code] }
-        let r = await Shell.run(cli, args, timeout: 60)
+        let r = await Shell.runCancellable(cli, args, timeout: 60)
+        try Task.checkCancellation()
         if !r.ok { throw ActionError("defguard-client: " + (r.err.isEmpty ? r.out : r.err).trimmingCharacters(in: .whitespacesAndNewlines)) }
         // CLI друкує «Connected to…» одразу; правду каже лише стан сесії (dg_wait).
         var idle = 0
@@ -360,6 +385,21 @@ public final class Actions: @unchecked Sendable {
         if !r.ok { throw ActionError(r.err) }
     }
 
+    /// Після скасованого підключення до `host`: агент «connecting» або вже під'єднаний саме туди —
+    /// розірвати; живу сесію до *іншого* хоста (перемикання не дійшло до disconnect) не чіпати.
+    public func ciscoAbort(host: String) async {
+        guard let cli = Shell.which(Paths.ciscoCLI) else { return }
+        CiscoDriver.reapOrphans(cli: cli)
+        let st = await Shell.run(cli, ["-s", "state"], timeout: 8).out
+        let bare = { (h: String) in String(h.lowercased().split(separator: ":").first ?? "") }
+        if let live = Parse.ciscoConnectedHost(st) {
+            guard bare(live) == bare(host) else { return }
+        } else if st.contains("state: Disconnected") {
+            return
+        }
+        _ = await Shell.run(cli, ["disconnect"], timeout: 30)
+    }
+
     public func ciscoDisconnect() async throws {
         guard let cli = Shell.which(Paths.ciscoCLI) else { throw ActionError(String(localized: "Cisco CLI not found", bundle: .module)) }
         let r = await Shell.run(cli, ["disconnect"], timeout: 30)
@@ -470,6 +510,14 @@ public final class Actions: @unchecked Sendable {
         _ = try await priv(servers.map { .dnsOverride(servers: $0) } ?? .dnsOverrideClear)
     }
     public func splitRemove(_ domain: String) async throws { _ = try await priv(.resolverRemove(domain: domain)) }
+
+    /// Automatic split DNS: записати / прибрати керовані правила одним запитом.
+    public func splitApply(_ plan: AutoSplitPlan) async throws {
+        let ops: [PrivOp] = plan.apply.sorted { $0.key < $1.key }.map { .resolverSet(domain: $0.key, servers: $0.value) }
+            + plan.park.map { .resolverRemove(domain: $0) }
+        guard !ops.isEmpty else { return }
+        _ = try await priv(ops.count == 1 ? ops[0] : .batch(ops))
+    }
 
     // MARK: Мережа
 

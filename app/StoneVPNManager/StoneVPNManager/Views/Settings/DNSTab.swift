@@ -62,9 +62,19 @@ struct DNSTab: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section("Split DNS (/etc/resolver)") {
+                Toggle("Automatic Split DNS", isOn: Binding(get: { model.prefs.autoSplitDNS }, set: { model.setAutoSplit($0) }))
+                    .settingsAnchor("dns.autoSplit")
+                Text("A split rule to a tunnel's DNS (example.com → 10.x) also catches the VPN's own server (vpn.example.com, the Defguard MFA proxy): while the tunnel is down that DNS is silent and the VPN can't connect. Such rules are kept in /etc/resolver only while the tunnel carrying their DNS is up — lifted before connecting (only if their DNS really doesn't answer), put back after. A rule that catches a VPN server and whose DNS is silent is taken over automatically; a rule saved without “Only while its tunnel is up” is left alone. In the background — only with the helper.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
                 if model.splitRules.isEmpty { Text("No rules").foregroundStyle(.secondary) }
                 ForEach(model.splitRules, id: \.domain) { r in
                     LabeledContent(r.domain) { Mono(r.servers.joined(separator: " "), size: 12) }
+                    if let st = model.splitAutoState(r.domain) {
+                        Label(st, systemImage: "arrow.triangle.2.circlepath").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    ForEach(model.splitWarnings(domain: r.domain, servers: r.servers), id: \.self) {
+                        Label($0, systemImage: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(.orange)
+                    }
                 }
                 Text("Add or remove them in the popover: DNS → Set DNS / split.").font(.system(size: 11)).foregroundStyle(.secondary)
                     .settingsAnchor("dns.split")
