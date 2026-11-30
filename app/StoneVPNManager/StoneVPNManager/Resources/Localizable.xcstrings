@@ -1290,6 +1290,16 @@
         }
       }
     },
+    "Connection to %@ cancelled" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Підключення до %@ скасовано"
+          }
+        }
+      }
+    },
     "Could not remove a dead route: %@" : {
       "localizations" : {
         "uk" : {
@@ -4567,6 +4577,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "скасовано"
+          }
+        }
+      }
+    },
+    "cancelling…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "скасовую…"
           }
         }
       }

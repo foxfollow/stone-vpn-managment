@@ -167,6 +167,16 @@ which SMAppService needs for the helper; test = `swift test` in the package).
   connect — so custom hosts (`host:port`) and any seen live Cisco host are kept in the app
   (UserDefaults `ciscoHosts`). Writes to child stdin must ignore SIGPIPE (`vpn` exits on
   "Login failed"; an unguarded write killed the process).
+- **Cancel in the Connect window aborts the attempt, not just the window** (`startConnect` /
+  `cancelConnect`, also on the titlebar ✕ via `onDisappear`). A live `vpn connect` child is not an
+  orphan, so `reapOrphans` never killed it and the next connect failed with "Another Cisco Secure Client
+  application acquired it". Cancellation reaches the processes: `CiscoDriver.connect` (cancel flag
+  polled in its loop → `stop()`), `defguard-client connect` via `Shell.runCancellable` (opt-in — plain
+  `Shell.run` is never killed, so a cancelled debounce can't leave a half-built snapshot), `ovpnUp`
+  stops its openvpn. `perform` then cleans up in a fresh Task (cancellation is inherited otherwise):
+  WG/OpenVPN session down, Defguard `dgDown` unless Disconnected, Cisco `ciscoAbort(host:)` —
+  disconnect only if the agent is connecting or connected to *this* host (a switch that never reached
+  its disconnect keeps the old session).
 - **Works without the repo**: `RepoConfig.load(explicitRepo:standalone:)` uses the CLI repo
   (sharedWithCLI) when found and not disabled, else `~/Library/Application Support/StoneVPNManager/`
   with the same config.env/state.env format. Switching to standalone copies the repo files once.

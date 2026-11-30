@@ -105,6 +105,8 @@ final class AppModel {
     /// Фонові дії: лише через живий helper, ніколи не питають пароль.
     @ObservationIgnored lazy var quietActions = Actions(runner: QuietRunner(helper: helper), reader: helper)
     @ObservationIgnored var autoSplitBackoff = Date.distantPast
+    /// Поточне підключення з вікна Connect (Cancel його скасовує).
+    @ObservationIgnored var connectTask: Task<Void, Never>?
 
     var config = RepoConfig()
     var snap = Snapshot()
@@ -499,6 +501,54 @@ final class AppModel {
         } catch { toast = String(localized: "Could not remove a dead route: \(error.localizedDescription)") }
     }
 
+    /// Підключення з вікна Connect — у задачі, яку Cancel (або ✕ вікна) може скасувати.
+    func startConnect(_ r: ConnectRequest, done: @escaping @MainActor (Bool) -> Void) {
+        connectTask?.cancel()
+        connectTask = Task {
+            let ok = await perform(r)
+            connectTask = nil
+            done(ok)
+        }
+    }
+
+    /// Cancel посеред підключення: не лише закрити вікно, а й зупинити процес (`vpn connect`,
+    /// `defguard-client connect`, openvpn) і прибрати напівпідняту сесію — інакше живий `vpn`
+    /// тримає агент Cisco, і наступне підключення падає з «Another … application acquired it».
+    func cancelConnect() {
+        connectTask?.cancel()
+    }
+
+    /// Прибирання після скасування. Окрема задача: успадковане скасування обірвало б і його.
+    private func cleanUpCancelled(_ r: ConnectRequest) async {
+        let p = r.profile
+        busy[p.key] = String(localized: "cancelling…")
+        stopping.insert(p.key)
+        await Task { @MainActor in
+            await refresh()
+            let ses = snap.session(for: p.key)
+            switch p.backend {
+            case .wireguard:
+                if ses != nil {
+                    var prof = p
+                    if prof.path == nil, let d = snap.wgDir { prof.path = "\(d)/\(p.name).conf" }
+                    try? await actions.wgDown(prof)
+                }
+            case .openvpn:
+                if let pid = ses?.pid { try? await actions.ovpnDown(pid: pid) }
+            case .defguard:
+                if let st = await actions.dgSessionState(p.name), st != "Disconnected" {
+                    try? await actions.dgDown(p.name, kind: p.dgKind, cliPath: config.defguardCLI)
+                }
+            case .cisco:
+                await actions.ciscoAbort(host: r.hostKey)
+            }
+            await refresh()
+        }.value
+        stopping.remove(p.key)
+        busy[p.key] = nil
+        toast = String(localized: "Connection to \(prefs.display(p)) cancelled")
+    }
+
     /// Власне підключення (з панелі або напряму). true = успіх.
     func perform(_ r: ConnectRequest) async -> Bool {
         let p = r.profile
@@ -520,6 +570,7 @@ final class AppModel {
                     if prefs.rememberGateway, !r.gateway.isEmpty { config.setState("LAST_GATEWAY", r.gateway) }
                 }
             }
+            try Task.checkCancellation()
             switch p.backend {
             case .wireguard:
                 step("wg-quick up")
@@ -586,6 +637,7 @@ final class AppModel {
                         }
                     }
                 }
+                try Task.checkCancellation()
                 // «Без MFA» — лише після успіху: «Login failed» приходить ще до Duo.
                 prefs.ciscoMFA[k] = usedMFA
                 if prefs.rememberUser, !r.username.isEmpty { prefs.ciscoUsers[k] = r.username }
@@ -599,12 +651,16 @@ final class AppModel {
                 if prefs.notifyConnected { notify(String(localized: "Connected"), "Cisco · \(host)") }
                 return true
             }
+            try Task.checkCancellation()
             prefs.lastProfile[p.backend.rawValue] = p.key
             reloadConfig()
             await refresh()
             Task { await reconcileAutoSplitAfterConnect() }
             if prefs.notifyConnected { notify(String(localized: "Connected"), "\(p.backend.title) · \(prefs.display(p))") }
             return true
+        } catch is CancellationError {
+            await cleanUpCancelled(r)
+            return false
         } catch {
             if r.reconnect { stopping.remove(p.key) }
             errors[p.key] = error.localizedDescription

@@ -17,6 +17,8 @@ struct ConnectView: View {
                 Text("No connection request").foregroundStyle(.secondary).frame(width: 400, height: 120)
             }
         }
+        // ✕ у заголовку — те саме, що Cancel: незавершене підключення зупиняється, а не живе фоном.
+        .onDisappear { if model.connect?.running == true { model.cancelConnect() } }
     }
 
     private func form(_ r: ConnectRequest) -> some View {
@@ -253,8 +255,7 @@ struct ConnectView: View {
         r.error = nil
         r.steps = []
         model.connect = r
-        Task {
-            let ok = await model.perform(r)
+        model.startConnect(r) { ok in
             model.connect?.running = false
             model.connect?.password = ""
             model.connect?.secondPassword = ""
@@ -263,6 +264,7 @@ struct ConnectView: View {
     }
 
     private func close() {
+        if model.connect?.running == true { model.cancelConnect() }
         Task { await model.cancelGroupsProbe() }
         model.connect = nil
         dismissWindow(id: "connect")

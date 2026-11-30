@@ -175,7 +175,11 @@ public final class Actions: @unchecked Sendable {
         progress(String(localized: "TLS handshake", bundle: .module))
         let fail = try NSRegularExpression(pattern: Parse.ovpnFailPattern)
         for _ in 0..<timeout {
-            try await Task.sleep(for: .seconds(1))
+            do { try await Task.sleep(for: .seconds(1)) } catch {
+                // Скасовано (Cancel у вікні) — не лишати openvpn у retry-циклі.
+                if let pid = ovpnPid(p.name) { _ = await runner.run(.ovpnStop(pid: pid)) }
+                throw error
+            }
             var t = try? String(contentsOfFile: log, encoding: .utf8)
             if t == nil { t = await reader.readIfAvailable(.readLog(path: log))?.output }
             guard let t else { continue }
@@ -267,7 +271,8 @@ public final class Actions: @unchecked Sendable {
         var args = ["connect", p.name]
         if p.dgKind == "tunnel" { args.append("--tunnel") }
         if let code, !code.isEmpty { args += ["--code", code] }
-        let r = await Shell.run(cli, args, timeout: 60)
+        let r = await Shell.runCancellable(cli, args, timeout: 60)
+        try Task.checkCancellation()
         if !r.ok { throw ActionError("defguard-client: " + (r.err.isEmpty ? r.out : r.err).trimmingCharacters(in: .whitespacesAndNewlines)) }
         // CLI друкує «Connected to…» одразу; правду каже лише стан сесії (dg_wait).
         var idle = 0
@@ -378,6 +383,21 @@ public final class Actions: @unchecked Sendable {
         let script = "tell application \"Terminal\"\nactivate\ndo script \"\(cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"\nend tell"
         let r = await Shell.run("/usr/bin/osascript", ["-e", script])
         if !r.ok { throw ActionError(r.err) }
+    }
+
+    /// Після скасованого підключення до `host`: агент «connecting» або вже під'єднаний саме туди —
+    /// розірвати; живу сесію до *іншого* хоста (перемикання не дійшло до disconnect) не чіпати.
+    public func ciscoAbort(host: String) async {
+        guard let cli = Shell.which(Paths.ciscoCLI) else { return }
+        CiscoDriver.reapOrphans(cli: cli)
+        let st = await Shell.run(cli, ["-s", "state"], timeout: 8).out
+        let bare = { (h: String) in String(h.lowercased().split(separator: ":").first ?? "") }
+        if let live = Parse.ciscoConnectedHost(st) {
+            guard bare(live) == bare(host) else { return }
+        } else if st.contains("state: Disconnected") {
+            return
+        }
+        _ = await Shell.run(cli, ["disconnect"], timeout: 30)
     }
 
     public func ciscoDisconnect() async throws {

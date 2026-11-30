@@ -70,20 +70,27 @@ public enum CiscoDriver {
 
     /// Повертає, чи знадобився другий фактор (для пам'яті «цей сервер без Duo»).
     @discardableResult
+    /// Скасування Task (Cancel у вікні підключення) обриває `vpn connect`: інакше процес жив би
+    /// далі, тримаючи «connect capability» агента, і наступне підключення падало б з
+    /// «Another Cisco Secure Client application acquired it» (наш живий дочірній — не сирота).
     public static func connect(cli: String, _ c: CiscoCredentials, timeout: TimeInterval = 60,
                                onEvent: @escaping @Sendable (Event) -> Void) async throws -> Bool {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Bool, Error>) in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do { cont.resume(returning: try run(cli: cli, c, timeout: timeout, onEvent: onEvent)) }
-                catch { cont.resume(throwing: error) }
+        let cancel = CancelFlag()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Bool, Error>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do { cont.resume(returning: try run(cli: cli, c, timeout: timeout, cancelled: { cancel.isSet }, onEvent: onEvent)) }
+                    catch { cont.resume(throwing: error) }
+                }
             }
-        }
+        } onCancel: { cancel.set() }
     }
 
     /// `vpn connect <host>` під псевдотерміналом (`/usr/bin/script`) — так само, як у Terminal.
     /// Через голі pipe (`vpn -s`) пароль/другий фактор читаються з tty, якого немає, і сервер
     /// одразу відповідає «Login failed» — Duo-push навіть не стартує.
-    static func run(cli: String, _ c: CiscoCredentials, timeout: TimeInterval, onEvent: @escaping @Sendable (Event) -> Void) throws -> Bool {
+    static func run(cli: String, _ c: CiscoCredentials, timeout: TimeInterval, cancelled: () -> Bool = { false },
+                    onEvent: @escaping @Sendable (Event) -> Void) throws -> Bool {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/script")
         p.arguments = ["-q", "/dev/null", cli, "connect", c.host]
@@ -133,6 +140,7 @@ public enum CiscoDriver {
         var deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 0.15)
+            if cancelled() { throw CancellationError() }    // defer зупинить script і його vpn
             lock.lock(); let chunk = buf; let quiet = Date().timeIntervalSince(lastData); lock.unlock()
             if let at = passwordAt {
                 let held = Date().timeIntervalSince(at)
