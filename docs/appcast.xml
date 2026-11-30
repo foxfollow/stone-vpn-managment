@@ -15,7 +15,10 @@
       <li>First public release: WireGuard, OpenVPN, Defguard and Cisco Secure Client in one menu bar app</li>
       <li>DNS doctor, primary DNS switch, split DNS and DNS guard after WireGuard</li>
       <li>Route-fix per profile, routes view, network service priority (Auto)</li>
-      <li>Privileged helper with validated operations; automatic updates via Sparkle</li>
+      <li>Privileged helper with validated operations; it serves only its owner (or admins / everyone, as you choose); automatic updates via Sparkle</li>
+      <li>Cisco Secure Client connects in-app: group, Duo / OTP, groups that need browser login are detected; Cancel really stops a connect</li>
+      <li>Automatic split DNS: a rule to a tunnel's DNS is lifted while that tunnel is down, so it can't hide the VPN's own server</li>
+      <li>Restores Defguard routes that Cisco Secure Client deletes, and says when the two can't share a network</li>
     </new>
   </channel>
 </rss>

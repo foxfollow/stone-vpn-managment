@@ -48,6 +48,8 @@ scripts/
 docs/                 GitHub Pages site (branch main, /docs): index.html (EN) / index-ua.html,
                       installation(-ua).html, resources/site.{css,js} (mock UI, motion), appcast.xml
                       (Sparkle feed), RELEASING.md (one-time setup + how to cut a release).
+                      git-release-hint-note.md — LOCAL, gitignored release cheat sheet (current
+                      version/state, pre-flight checks); read it before cutting a release if present.
 tools/render-screens.sh   site mockups → docs/resources/screens/{en,uk}/*.png + og-image.png (headless Chrome).
 tools/check-localization.py   catalogs complete + no hard-coded Cyrillic in Swift (CI).
 tools/coverage-to-sonar.sh    swift test coverage → Sonar generic XML.

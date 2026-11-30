@@ -20,6 +20,8 @@ state.env
 
 # ── Локальні нотатки/TODO (містять деталі реальних мереж і VPN) ──
 TODO/
+# Особиста шпаргалка з релізу для мене й агентів (публічний setup — docs/RELEASING.md)
+docs/git-release-hint-note.md
 
 # ── Ключі WireGuard ──
 privatekey

@@ -25,6 +25,7 @@ clean_path() {
     else
         p=$(printf '%s' "$p" | sed 's/\\\(.\)/\1/g')
     fi
+    # shellcheck disable=SC2088  # навмисно: порівнюємо введену буквальну «~», а не розгортаємо її
     [[ "$p" == "~" || "$p" == "~/"* ]] && p="$HOME${p:1}"
     printf '%s' "$p"
 }
