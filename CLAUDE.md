@@ -56,6 +56,9 @@ tools/coverage-to-sonar.sh    swift test coverage → Sonar generic XML.
 .github/workflows/    ci.yml (bash syntax, localization check, swift test, unsigned build) · shellcheck.yml
                       · codeql.yml (swift, js, actions) · sonar.yml (SonarCloud; skips without SONAR_TOKEN,
                       passes MARKETING_VERSION as sonar.projectVersion) · release.yml (tag vX.Y.Z → release).
+                      SonarCloud's new analysis scope ignores sonar.sources/sonar.tests and does not
+                      recognise Swift tests: keep Tests/** in sonar.coverage.exclusions, or they count
+                      as uncovered main code and fail the new-code coverage gate.
 app/
   Makefile            build | install | test | status (xcodebuild / swift test).
   Packages/StoneVPNKit/  Local Swift package, no UI.
