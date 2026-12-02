@@ -6,9 +6,10 @@
     <description>Most recent changes with links to updates.</description>
     <language>en</language>
     <new>
-      <li>Choose who wins when Cisco Secure Client deletes a Defguard tunnel's routes: “Prefer Defguard” sends that tunnel's networks into it with a firewall (pf) rule that bypasses the routing table, so Cisco has nothing to delete and keeps the rest of its networks; “Disconnect Cisco” stays as the other choice</li>
-      <li>DNS of a Defguard / Cisco tunnel is now probed through its own tunnel, the way macOS queries it, so it is no longer shown as “not responding” while it works</li>
-      <li>Helper protocol 9 — after updating, the app asks to reinstall the helper</li>
+      <li>Defguard and Cisco Secure Client at the same time: when Cisco deletes a Defguard tunnel's routes, “Prefer Defguard” starts a local proxy that connects to that tunnel's networks from the tunnel's own address, and points the system proxy (PAC) at it for those domains and networks only — browsers and apps that use the system proxy reach both VPNs; terminal tools can use ALL_PROXY=socks5h://127.0.0.1:47080</li>
+      <li>DNS of a Defguard / Cisco tunnel is probed through its own tunnel, the way macOS queries it, so it is no longer shown as “not responding” while it works; choosing it as the primary DNS keeps it bound to the tunnel</li>
+      <li>Automatic split DNS lifts a tunnel's rules while Cisco has taken its routes, instead of sending those names into Cisco</li>
+      <li>The helper protocol changed — after updating, the app asks to reinstall the helper</li>
     </new>
 
     <item>

@@ -162,7 +162,11 @@ final class AppModel {
     @ObservationIgnored var neCiscoConfirmed: Set<String> = []
     @ObservationIgnored var neCiscoLookups: Set<String> = []
     @ObservationIgnored var neRouteSince: [String: Date] = [:]
-    @ObservationIgnored var steerTried: [String: Date] = [:]
+    @ObservationIgnored var pacTried: Date = .distantPast
+    @ObservationIgnored let tunnelProxy = TunnelProxy()
+    /// Локальний проксі пріоритету тунелю: адреса для терміналу й PAC, коли працює.
+    var proxyPort: UInt16?
+    var proxyRoutes: [ProxyRoute] = []
     /// Сторонні VPN (Session.id), чий банер закрито хрестиком — до перезапуску.
     var foreignDismissed: Set<String> = []
     @ObservationIgnored var lastRouteCheck = Date.distantPast
@@ -910,11 +914,11 @@ final class AppModel {
             case .cisco:
                 try await actions.ciscoDisconnect()
             }
-            // Правило пріоритету тунелю потрібне лише поки живі обидва: Cisco і цей Defguard
-            // (інакше utunN, перевикористаний новим тунелем, отримав би чуже правило).
-            let steerGone = p.backend == .cisco ? Array(snap.network.steer.keys)
-                : p.backend == .defguard ? [session?.iface].compactMap { $0 }.filter { snap.network.steer[$0] != nil } : []
-            if !steerGone.isEmpty { try? await actions.steerClear(steerGone) }
+            // Пріоритет тунелю (проксі + системний PAC) потрібен лише поки живі обидва: Cisco і Defguard.
+            // Без helper фонова перевірка PAC не прибере, тож тут — з паролем, як і саме відключення.
+            if p.backend == .cisco || p.backend == .defguard, ProxyPAC.isOurs(snap.network.pacURL) || snap.network.proxyDisplaced {
+                try? await actions.setPAC(nil)
+            }
             // DNS після down: Defguard/Cisco відновлюють свій самі → лише flush.
             if p.backend.restoresOwnDNS {
                 if helper.isEnabled { try? await actions.dnsFlush() }

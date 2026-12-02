@@ -211,7 +211,7 @@ final class HelperClient: PrivilegedRunner, PrivilegedReader, @unchecked Sendabl
         case .ovpnStop: String(localized: "disconnect OpenVPN")
         case .routeHostSet, .routeHostDelete: String(localized: "change the route to a VPN server")
         case .routeNetAdd: String(localized: "restore a VPN tunnel's routes")
-        case .steerSet, .steerClear: String(localized: "give a VPN tunnel priority for its networks")
+        case .proxyPAC: String(localized: "give a VPN tunnel priority for its networks")
         case .dnsSet, .dnsPurge, .dnsFlush: String(localized: "repair DNS")
         case .resolverSet, .resolverRemove: String(localized: "change split DNS")
         case .dnsOverride, .dnsOverrideClear: String(localized: "switch the primary DNS")

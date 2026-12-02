@@ -248,29 +248,33 @@ which SMAppService needs for the helper; test = `swift test` in the package).
   prints "маршрути стерто", `route restore` re-adds them. Under `pipefail` never pipe into `grep -q`
   for membership — its early exit (SIGPIPE) makes the pipeline fail.
   Cisco deletes such a route in the *same millisecond* it appears (`sudo route add` included), so the
-  banner offers a choice instead: **"Prefer Defguard"** (`prefs.tunnelPriority`, per Defguard profileKey)
-  → `PrivOp.steerSet` (helper protocol v9, `PFSteer` in StoneVPNShared): a pf anchor
-  `com.apple/250.StoneVPNManager.<utun>` with `route-to <utun>` (any interface, `no state`) + `nat on <utun> … -> <tunnel IPv4>` for the missing
-  nets (the source must be rewritten, or the WireGuard peer drops the packet — AllowedIPs). The route-to
-  rule must be `no state`: with a state made on Cisco's utun, pf on the tunnel's utun matches that state
-  and skips nat (observed: nat `Packets: 0`, TCP `SYN_SENT:CLOSED`). It must also *not* be limited to
-  `on ! <utun>`: the state nat creates on the utun takes the route-to of the rule that matched there;
-  without it every later packet finds that state on Cisco's utun, gets nat'ed there and leaves via Cisco
-  (observed: ping — first reply only; TCP — SYN-ACK arrives, the ACK is lost). Cisco's own anchor
-  `cisco.anyconnect.vpn` comes *before* `com.apple/*` in /etc/pf.conf and passes port 53 on its utun
-  with `quick`, so DNS never reaches our rule — tunnel DNS works only scoped: `dnsOverride(iface:)`
-  sets `InterfaceName` for a Defguard/Cisco candidate (`scopedIface`), and `splitCarried` does not count
-  the DNS of a session in `neRouteIssues` (/etc/resolver files can't be scoped → they get parked). pf acts after
-  the route lookup, so the table stays as Cisco wants it. `/etc/pf.conf` is untouched (it already loads
-  `com.apple/*`; `steerSet` refuses if it doesn't); pf is enabled by a token (`pfctl -E`, released with
-  `-X`). The helper takes the source address from the interface itself, never from the request; nets
-  /8–/32, ≤ 64. State (address, nets, token) → SCDynamicStore `HelperConst.steerKey` (app reads it
-  sudo-free, `NetworkInfo.steer`); pf and the store both die on reboot. Rules are dropped when Cisco or
-  that Defguard session disconnects (`disconnect`, password allowed) or in the background via
-  `quietActions` (no longer wanted / utun changed). "Give Back to Cisco" / Routes → Decisions resets it.
+  banner offers a choice: **"Prefer Defguard"** (`prefs.tunnelPriority`, per Defguard profileKey) or
+  "Disconnect Cisco". Prefer = **local proxy** (`TunnelProxy` + `ProxyPlan` in StoneVPNCore, in the app
+  process, no root): SOCKS5 / SOCKS4a / HTTP CONNECT + `GET /stonevpn.pac` on `127.0.0.1:<prefs.proxyPort,
+  default 47080, +9 if busy>`. Connections to the tunnel's domains / declared nets are opened with
+  `requiredLocalEndpoint` = the tunnel's IPv4 — the kernel then routes them *scoped* via that utun's scoped
+  default, past Cisco's table; names in the tunnel's domains are resolved by an A query to the tunnel's DNS
+  sent from the same address; everything else goes direct. Domains = split rules pointing at the tunnel's
+  DNS + `prefs.tunnelDomains` (Routes → Decisions). The PAC (domains, IP literals, and `dnsResolve` →
+  `isInNet` for the nets; rest DIRECT; `?v=<hash>` so browsers reload it) is made system-wide by
+  `PrivOp.proxyPAC` (helper protocol v10, `ProxyPAC` in StoneVPNShared): global proxies come from the
+  *primary* service, so the helper writes PAC keys into `State:/Network/Service/<primary>/Proxies` (NE/IKEv2
+  primaries like ClearVPN have one) and, if `State:/Network/Global/Proxies` doesn't pick it up within ~1.5 s,
+  into Setup via `networksetup -setautoproxyurl`; originals go to `HelperConst.proxyDisplacedKey` and
+  `proxyPAC(nil)` restores them (also on Cisco/Defguard disconnect, password allowed; in the background
+  via `quietActions` when nothing needs the proxy). Only `http://127.0.0.1:<port>/stonevpn.pac[?v=hex]` is
+  accepted. CLI tools: `ALL_PROXY=socks5h://127.0.0.1:<port>`, ssh `ProxyCommand nc -X 5 -x …`. Any local
+  process (any uid) can use the proxy while it runs — same reach as being on this Mac. Live check without
+  UI: `STONEVPN_PROXY_LIVE="<src>|<dns>|<net>,<net>|<domain>|<https url>" swift test --filter TunnelProxyLive`.
+  **Why not pf** (tried, diagnosed live, removed): `route-to` + `nat` to the tunnel address does steer the
+  packets, but (1) Cisco's anchor `cisco.anyconnect.vpn` comes *before* `com.apple/*` in /etc/pf.conf and
+  passes port 53 on its utun with `quick`, and (2) TCP replies after reverse nat on an NE utun are dropped
+  as `discarded for bad checksums` (`hwcksum_rx=0` doesn't help) — only ICMP survives.
   **Defguard DNS is not dead here**: its resolver has `if_index` = its utun, mDNSResponder sends scoped
   queries, and scoped routing by source address reaches it — so `dnsProbeSources` probes NE tunnels'
-  DNS with `dig -b <tunnel IP>` (except our own catch-all override, which follows the table).
+  DNS with `dig -b <tunnel IP>`. The primary-DNS override for a Defguard/Cisco candidate carries
+  `InterfaceName` (`dnsOverride(iface:)`, `scopedIface`) so it stays scoped; `/etc/resolver` files can't be
+  scoped, so `splitCarried` doesn't count the DNS of a session in `neRouteIssues` (auto split parks them).
 - **ClearVPN in IKEv2 mode is `ipsec0`, not a utun** (personal VPN, no Setup service — only a UUID
   State service, so it is labelled via the running app: `StatusReader.foreignVPNApp`). Everything that
   meant "tunnel interface" goes through `Parse.isTunnelIface` (utun|ipsec). It owns a real `default`

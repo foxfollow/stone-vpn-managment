@@ -1,5 +1,6 @@
 import SwiftUI
 import StoneVPNCore
+import StoneVPNShared
 
 // MARK: DNS
 
@@ -327,12 +328,16 @@ struct RoutesPanel: View {
                     }
                 }
             }
-            if !n.steer.isEmpty {
+            if let port = model.proxyPort {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Tunnel priority (firewall rule, around the routing table)").font(.system(size: 11.5, weight: .semibold))
-                    ForEach(n.steer.sorted(by: { $0.key < $1.key }), id: \.key) { s in
-                        Mono("\(s.value.nets.joined(separator: ", "))  → \(s.key) (\(s.value.address))", size: 11).foregroundStyle(.secondary)
+                    Text("Tunnel priority — local proxy 127.0.0.1:\(String(port))").font(.system(size: 11.5, weight: .semibold))
+                    ForEach(model.proxyRoutes, id: \.self) { r in
+                        Mono("\((r.nets + r.domains).joined(separator: ", "))  → \(r.source)", size: 11).foregroundStyle(.secondary)
                     }
+                    Text(ProxyPAC.isOurs(n.pacURL) ? LocalizedStringKey("System proxy: on (browsers, apps that use it)") : LocalizedStringKey("System proxy: not set — only apps you point at the proxy use it"))
+                        .font(.system(size: 10.5)).foregroundStyle(ProxyPAC.isOurs(n.pacURL) ? Color.secondary : Color.orange)
+                    Mono("export ALL_PROXY=socks5h://127.0.0.1:\(String(port))", size: 11).foregroundStyle(.secondary)
+                    Mono("ssh -o ProxyCommand='nc -X 5 -x 127.0.0.1:\(String(port)) %h %p' …", size: 11).foregroundStyle(.secondary)
                 }
             }
             if !model.prefs.routeDecisions.isEmpty || !model.prefs.allowedForeign.isEmpty || !model.prefs.tunnelPriority.isEmpty {
@@ -352,11 +357,14 @@ struct RoutesPanel: View {
                         }
                     }
                     ForEach(model.prefs.tunnelPriority, id: \.self) { key in
-                        HStack(spacing: 4) {
-                            Text("\(key.replacingOccurrences(of: ":", with: " · ")) has priority over Cisco").foregroundStyle(.secondary)
-                            Spacer(minLength: 4)
-                            Button { model.resetTunnelPriority(key) } label: { Image(systemName: "arrow.uturn.backward.circle") }
-                                .buttonStyle(.borderless).help("Give Back to Cisco")
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+                                Text("\(key.replacingOccurrences(of: ":", with: " · ")) has priority over Cisco").foregroundStyle(.secondary)
+                                Spacer(minLength: 4)
+                                Button { model.resetTunnelPriority(key) } label: { Image(systemName: "arrow.uturn.backward.circle") }
+                                    .buttonStyle(.borderless).help("Give Back to Cisco")
+                            }
+                            TunnelDomainsField(model: model, key: key)
                         }
                     }
                     ForEach(model.prefs.allowedForeign, id: \.self) { name in
@@ -372,6 +380,31 @@ struct RoutesPanel: View {
             }
         }
         .textSelection(.enabled)
+    }
+}
+
+/// Додаткові домени тунелю для проксі: зберігаються на Enter / при виході з поля, не на кожну літеру
+/// (інакше нормалізація з'їдала б кому, яку саме набирають).
+struct TunnelDomainsField: View {
+    @Bindable var model: AppModel
+    let key: String
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Extra domains via this tunnel (comma-separated)", text: $text)
+            .textFieldStyle(.roundedBorder).font(.system(size: 11)).controlSize(.small)
+            .focused($focused)
+            .onAppear { text = (model.prefs.tunnelDomains[key] ?? []).joined(separator: ", ") }
+            .onSubmit(commit)
+            .onChange(of: focused) { _, f in if !f { commit() } }
+    }
+
+    private func commit() {
+        let d = text.split(whereSeparator: { $0 == "," || $0 == " " }).map { ProxyPlan.normalizeDomain(String($0)) }.filter { !$0.isEmpty }
+        model.prefs.tunnelDomains[key] = d.isEmpty ? nil : d
+        text = d.joined(separator: ", ")
+        Task { await model.refresh() }
     }
 }
 

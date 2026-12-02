@@ -134,12 +134,12 @@
         }
       }
     },
-    "%@ has priority over Cisco for %@: a firewall rule sends this traffic into the tunnel, bypassing the routes Cisco deletes. Cisco keeps the rest of its networks." : {
+    "%@ has priority over Cisco for %@: browsers and apps that use the system proxy reach it through StoneVPN's local proxy, which connects from the tunnel's address. Terminal: ALL_PROXY=socks5h://127.0.0.1:%@." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ має пріоритет над Cisco для %2$@: правило файрвола спрямовує цей трафік у тунель повз маршрути, які стирає Cisco. Решта його мереж лишається за Cisco."
+            "value" : "%1$@ має пріоритет над Cisco для %2$@: браузери й програми, що беруть системний проксі, ходять туди через локальний проксі StoneVPN, який з'єднується з адреси тунелю. Термінал: ALL_PROXY=socks5h://127.0.0.1:%3$@."
           }
         }
       }
@@ -204,12 +204,12 @@
         }
       }
     },
-    "%@ now has priority over Cisco for %@." : {
+    "%@ now has priority over Cisco: local proxy 127.0.0.1:%@, system proxy set." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ тепер має пріоритет над Cisco для %2$@."
+            "value" : "%1$@ тепер має пріоритет над Cisco: локальний проксі 127.0.0.1:%2$@, системний проксі встановлено."
           }
         }
       }
@@ -1180,12 +1180,12 @@
         }
       }
     },
-    "Cisco removed the routes of %@ (%@): its split tunnel claims these networks and deletes any other route into them, so this traffic goes into Cisco. Give %@ priority for these networks (a firewall rule; Cisco keeps the rest), or disconnect Cisco." : {
+    "Cisco removed the routes of %@ (%@): its split tunnel claims these networks and deletes any other route into them, so this traffic goes into Cisco. Prefer %@: a local proxy connects to these networks from the tunnel's address (browsers and apps that use the system proxy) — or disconnect Cisco." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cisco стер маршрути %1$@ (%2$@): його split-тунель вважає ці мережі своїми й видаляє будь-який інший маршрут у них, тож цей трафік іде в Cisco. Дай %3$@ пріоритет для цих мереж (правило файрвола; решта лишається за Cisco) або відключи Cisco."
+            "value" : "Cisco стер маршрути %1$@ (%2$@): його split-тунель вважає ці мережі своїми й видаляє будь-який інший маршрут у них, тож цей трафік іде в Cisco. Дай пріоритет %3$@: локальний проксі з'єднується з цими мережами з адреси тунелю (браузери й програми, що беруть системний проксі) — або відключи Cisco."
           }
         }
       }
@@ -1890,6 +1890,16 @@
         }
       }
     },
+    "Extra domains via this tunnel (comma-separated)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Додаткові домени через цей тунель (через кому)"
+          }
+        }
+      }
+    },
     "Failed: %@" : {
       "localizations" : {
         "uk" : {
@@ -2296,6 +2306,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Завантаження…"
+          }
+        }
+      }
+    },
+    "Local proxy: %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Локальний проксі: %@"
           }
         }
       }
@@ -3821,6 +3841,36 @@
         }
       }
     },
+    "System proxy: %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системний проксі: %@"
+          }
+        }
+      }
+    },
+    "System proxy: not set — only apps you point at the proxy use it" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системний проксі не встановлено — проксі користуються лише програми, яким його вказано"
+          }
+        }
+      }
+    },
+    "System proxy: on (browsers, apps that use it)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системний проксі: увімкнено (браузери й програми, що його беруть)"
+          }
+        }
+      }
+    },
     "Take Down" : {
       "localizations" : {
         "uk" : {
@@ -4321,12 +4371,12 @@
         }
       }
     },
-    "Tunnel priority (firewall rule, around the routing table)" : {
+    "Tunnel priority — local proxy 127.0.0.1:%@" : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Пріоритет тунелю (правило файрвола, повз таблицю маршрутів)"
+            "value" : "Пріоритет тунелю — локальний проксі 127.0.0.1:%@"
           }
         }
       }

@@ -252,15 +252,9 @@ public final class Actions: @unchecked Sendable {
         _ = try await priv(ops.count == 1 ? ops[0] : .batch(ops))
     }
 
-    /// Віддати мережі тунелю цьому тунелю правилом pf (повз таблицю, яку чистить Cisco), див. PFSteer.
-    public func steerSet(iface: String, nets: [String]) async throws {
-        _ = try await priv(.steerSet(iface: iface, nets: nets))
-    }
-
-    public func steerClear(_ ifaces: [String]) async throws {
-        guard !ifaces.isEmpty else { return }
-        let ops = ifaces.map { PrivOp.steerClear(iface: $0) }
-        _ = try await priv(ops.count == 1 ? ops[0] : .batch(ops))
+    /// Системний PAC на локальний проксі пріоритету тунелю; nil — повернути проксі, як були.
+    public func setPAC(_ url: String?) async throws {
+        _ = try await priv(.proxyPAC(url: url))
     }
 
     /// GUI Defguard зупиняє CLI-MFA-сесію і просить код у своєму вікні — закриваємо його

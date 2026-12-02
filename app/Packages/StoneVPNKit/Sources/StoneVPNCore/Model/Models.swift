@@ -147,8 +147,10 @@ public struct NetworkInfo: Sendable, Equatable {
     public var defaultRouteIface: String?
     public var defaultRouteGateway: String?
     public var splitDefault: [String] = []  // 0/1 + 128.0/1 → utunN
-    /// Активні правила пріоритету тунелю (PFSteer, helper): utunN → адреса джерела + мережі.
-    public var steer: [String: PFSteer.State] = [:]
+    /// PAC у глобальних проксі системи (якщо ввімкнено) — наш, коли ProxyPAC.isOurs.
+    public var pacURL: String?
+    /// helper змінив Proxies якогось сервісу й тримає оригінал (proxyPAC) — є що повертати.
+    public var proxyDisplaced = false
     public var primaryIsTunnel: Bool { primaryIface.map(Parse.isTunnelIface) ?? false }
 }
 

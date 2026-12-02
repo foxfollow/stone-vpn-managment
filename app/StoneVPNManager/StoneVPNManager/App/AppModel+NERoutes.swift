@@ -9,8 +9,9 @@ import StoneVPNShared
 /// NetworkExtension їх назад не ставить, навіть після відключення Cisco, тож трафік тунелю йде повз.
 /// DNS тунелю при цьому живий: mDNSResponder питає його scoped на utun (див. dnsProbeSources).
 ///
-/// Вибір користувача «пріоритет Defguard» (`prefs.tunnelPriority`) — правило pf через helper
-/// (PFSteer): трафік до мереж тунелю йде в нього повз таблицю, Cisco нема що стирати.
+/// Вибір користувача «пріоритет Defguard» (`prefs.tunnelPriority`) — локальний проксі, що з'єднується
+/// з адреси тунелю (TunnelProxy), + системний PAC через helper: браузери й програми, що беруть
+/// системний проксі, ходять у мережі тунелю повз маршрути Cisco. pf тут не допомагає (див. ProxyPlan).
 struct NERouteIssue: Identifiable, Equatable {
     var id: String              // profileKey
     var label: String
@@ -20,8 +21,9 @@ struct NERouteIssue: Identifiable, Equatable {
     var byCisco: Bool
     /// Користувач віддав цьому тунелю пріоритет над Cisco.
     var preferred = false
-    /// …і правило pf уже діє.
+    /// …і проксі працює, а системний PAC веде на нього.
     var steered = false
+    var proxyPort: UInt16 = 0
 
     /// Конфлікт із живим Cisco, який стирає маршрути: вибір «хто головний».
     var ciscoConflict: Bool { ciscoUp && byCisco }
@@ -29,10 +31,10 @@ struct NERouteIssue: Identifiable, Equatable {
     var text: String {
         let nets = missing.joined(separator: ", ")
         if steered {
-            return String(localized: "\(label) has priority over Cisco for \(nets): a firewall rule sends this traffic into the tunnel, bypassing the routes Cisco deletes. Cisco keeps the rest of its networks.")
+            return String(localized: "\(label) has priority over Cisco for \(nets): browsers and apps that use the system proxy reach it through StoneVPN's local proxy, which connects from the tunnel's address. Terminal: ALL_PROXY=socks5h://127.0.0.1:\(String(proxyPort)).")
         }
         if ciscoConflict {
-            return String(localized: "Cisco removed the routes of \(label) (\(nets)): its split tunnel claims these networks and deletes any other route into them, so this traffic goes into Cisco. Give \(label) priority for these networks (a firewall rule; Cisco keeps the rest), or disconnect Cisco.")
+            return String(localized: "Cisco removed the routes of \(label) (\(nets)): its split tunnel claims these networks and deletes any other route into them, so this traffic goes into Cisco. Prefer \(label): a local proxy connects to these networks from the tunnel's address (browsers and apps that use the system proxy) — or disconnect Cisco.")
         }
         let base = String(localized: "\(label) lost its routes (\(nets)) — the session shows “connected”, but its traffic goes nowhere.")
         return byCisco ? base + " " + String(localized: "Cisco removed them while it was connected.") : base
@@ -49,9 +51,8 @@ extension AppModel {
     func checkNERoutes() async {
         let rows = snap.routes
         let ciscoUp = snap.sessions.contains { $0.backend == .cisco && $0.state == .up }
-        let active = snap.network.steer
         var found: [NERouteIssue] = []
-        var wantSteer: [String: [String]] = [:]
+        var wanted: [ProxyRoute] = []
         for s in snap.sessions where s.state == .up && s.backend == .defguard && !dgStale.contains(s.name) {
             guard let ifc = s.iface, let key = s.profileKey, !s.declaredRoutes.isEmpty else { continue }
             let missing = Parse.missingRoutes(s.declaredRoutes, iface: ifc, rows: rows)
@@ -69,18 +70,13 @@ extension AppModel {
             }
             var issue = NERouteIssue(id: key, label: label, iface: ifc, missing: missing, ciscoUp: ciscoUp, byCisco: byCisco,
                                      preferred: prefs.tunnelPriority.contains(key))
-            // Пріоритет над Cisco: правило pf. Уже діюче правило тримаємо й до підтвердження з логу
-            // (після перезапуску застосунку neCiscoConfirmed порожній) — щоб не смикати його.
-            if issue.preferred, ciscoUp, byCisco || active[ifc] != nil {
+            // Пріоритет над Cisco: проксі з адреси тунелю. Уже працюючий проксі тримаємо й до
+            // підтвердження з логу (після перезапуску застосунку neCiscoConfirmed порожній).
+            if issue.preferred, ciscoUp, byCisco || proxyRoutes.contains(where: { $0.name == key }),
+               let src = s.address, !src.isEmpty {
                 issue.byCisco = true
-                let nets = missing.compactMap(PFSteer.normalizedNet).sorted()
-                wantSteer[ifc] = nets
-                // Той самий utun після перепідключення може мати іншу адресу — nat тоді вже хибний.
-                issue.steered = active[ifc].map { $0.nets.sorted() == nets && $0.address == s.address } ?? false
-                if !issue.steered, canRestoreRoutesSilently, Date().timeIntervalSince(steerTried[ifc] ?? .distantPast) > 30 {
-                    steerTried[ifc] = Date()
-                    if (try? await quietActions.steerSet(iface: ifc, nets: nets)) != nil { issue.steered = true }
-                }
+                wanted.append(ProxyRoute(name: key, source: src, dns: s.dnsServers, nets: s.declaredRoutes,
+                                         domains: tunnelDomains(key, dns: s.dnsServers)))
                 found.append(issue)
                 continue
             }
@@ -98,7 +94,11 @@ extension AppModel {
             }
             found.append(issue)
         }
-        await dropStaleSteer(active: active, want: wantSteer)
+        let applied = await reconcileProxy(wanted, interactive: false)
+        for i in found.indices where wanted.contains(where: { $0.name == found[i].id }) {
+            found[i].steered = applied
+            found[i].proxyPort = proxyPort ?? 0
+        }
         let fresh = found.filter { f in
             !f.steered && !neRouteIssues.contains { $0.id == f.id && $0.ciscoUp == f.ciscoUp && $0.byCisco == f.byCisco && $0.steered == f.steered }
         }
@@ -108,15 +108,51 @@ extension AppModel {
         }
     }
 
-    /// Правила, яким більше нема причини жити (Cisco чи тунель відключено, пріоритет знято, utun
-    /// змінився) — прибрати. У фоні лише через helper; без нього це зробить disconnect (з паролем).
-    private func dropStaleSteer(active: [String: PFSteer.State], want: [String: [String]]) async {
-        let stale = active.keys.filter { want[$0] == nil }.sorted()
-        guard !stale.isEmpty, canRestoreRoutesSilently else { return }
-        let key = "clear:" + stale.joined(separator: ",")
-        guard Date().timeIntervalSince(steerTried[key] ?? .distantPast) > 30 else { return }
-        steerTried[key] = Date()
-        try? await quietActions.steerClear(stale)
+    /// Домени тунелю для проксі: додані вручну + split-правила, що ведуть на його DNS.
+    func tunnelDomains(_ key: String, dns: [String]) -> [String] {
+        var d = Set(prefs.tunnelDomains[key] ?? [])
+        let servers = Set(dns)
+        for r in splitRules where !servers.isDisjoint(with: r.servers) { d.insert(r.domain) }
+        for (dom, sv) in prefs.managedSplit where !servers.isDisjoint(with: sv) { d.insert(dom) }
+        return d.sorted()
+    }
+
+    /// Привести проксі й системний PAC до `routes`. true — проксі працює і PAC веде на нього.
+    /// У фоні PAC змінюється лише через helper (без пароля) і не частіше ніж раз на 30 с.
+    @discardableResult
+    func reconcileProxy(_ routes: [ProxyRoute], interactive: Bool) async -> Bool {
+        let n = snap.network
+        guard !routes.isEmpty else {
+            if tunnelProxy.isRunning { tunnelProxy.stop() }
+            proxyPort = nil
+            proxyRoutes = []
+            if ProxyPAC.isOurs(n.pacURL) || n.proxyDisplaced, interactive || canRestoreRoutesSilently,
+               interactive || Date().timeIntervalSince(pacTried) > 30 {
+                pacTried = Date()
+                try? await (interactive ? actions : quietActions).setPAC(nil)
+            }
+            return false
+        }
+        let port: UInt16
+        do { port = try tunnelProxy.start(preferredPort: UInt16(clamping: prefs.proxyPort)) } catch {
+            if interactive { toast = String(localized: "Local proxy: \(error.localizedDescription)") }
+            return false
+        }
+        tunnelProxy.update(routes: routes)
+        proxyPort = port
+        proxyRoutes = routes
+        let url = ProxyPlan.pacURL(port: port, routes: routes)
+        if n.pacURL == url { return true }
+        guard interactive || (canRestoreRoutesSilently && Date().timeIntervalSince(pacTried) > 30) else { return false }
+        pacTried = Date()
+        do {
+            try await (interactive ? actions : quietActions).setPAC(url)
+            scheduleRefresh()
+            return true
+        } catch {
+            if interactive { toast = String(localized: "System proxy: \(error.localizedDescription)") }
+            return false
+        }
     }
 
     /// Лог vpnagentd лише від підключення сесії (або появи проблеми) — не за 6 годин; у фоні.
@@ -147,39 +183,36 @@ extension AppModel {
         Task { await restoreNERoutes(i) }
     }
 
-    /// «Пріоритет Defguard»: запам'ятати вибір для локації й поставити правило pf (дія користувача —
-    /// без helper з паролем). Далі правило підтримує checkNERoutes (новий utun, інші мережі).
+    /// «Пріоритет Defguard»: запам'ятати вибір для локації, запустити проксі й поставити системний PAC
+    /// (дія користувача — без helper з паролем). Далі все підтримує checkNERoutes.
     func preferTunnel(_ i: NERouteIssue) {
         if !prefs.tunnelPriority.contains(i.id) { prefs.tunnelPriority.append(i.id) }
         Task {
-            let nets = i.missing.compactMap(PFSteer.normalizedNet).sorted()
-            do {
-                try await actions.steerSet(iface: i.iface, nets: nets)
-                steerTried[i.iface] = Date()
-                toast = String(localized: "\(i.label) now has priority over Cisco for \(nets.joined(separator: ", ")).")
-            } catch {
-                toast = "\(i.label): \(error.localizedDescription)"
+            var routes = proxyRoutes.filter { $0.name != i.id }
+            if let s = snap.sessions.first(where: { $0.profileKey == i.id && $0.state == .up }), let src = s.address, !src.isEmpty {
+                routes.append(ProxyRoute(name: i.id, source: src, dns: s.dnsServers, nets: s.declaredRoutes,
+                                         domains: tunnelDomains(i.id, dns: s.dnsServers)))
+            }
+            if await reconcileProxy(routes, interactive: true), let p = proxyPort {
+                toast = String(localized: "\(i.label) now has priority over Cisco: local proxy 127.0.0.1:\(String(p)), system proxy set.")
             }
             await refresh()
         }
     }
 
-    /// Скидання з «Рішень» (Маршрути): правило прибере наступна перевірка (у фоні — через helper)
-    /// або відключення тунелю.
-    func resetTunnelPriority(_ key: String) {
-        if let i = neRouteIssues.first(where: { $0.id == key }) { yieldToCisco(i); return }
-        prefs.tunnelPriority.removeAll { $0 == key }
-    }
-
-    /// Віддати мережі назад Cisco: зняти вибір і правило.
+    /// Віддати мережі назад Cisco: зняти вибір; проксі й PAC — якщо більше нікому не потрібні.
     func yieldToCisco(_ i: NERouteIssue) {
         prefs.tunnelPriority.removeAll { $0 == i.id }
         Task {
-            if snap.network.steer[i.iface] != nil {
-                do { try await actions.steerClear([i.iface]) } catch { toast = "\(i.label): \(error.localizedDescription)" }
-            }
+            await reconcileProxy(proxyRoutes.filter { $0.name != i.id }, interactive: true)
             await refresh()
         }
+    }
+
+    /// Скидання з «Рішень» (Маршрути).
+    func resetTunnelPriority(_ key: String) {
+        if let i = neRouteIssues.first(where: { $0.id == key }) { yieldToCisco(i); return }
+        prefs.tunnelPriority.removeAll { $0 == key }
     }
 
     func restoreNERoutes(_ i: NERouteIssue) async {

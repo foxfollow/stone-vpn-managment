@@ -124,18 +124,9 @@ enum Executor {
             guard inet_pton(AF_INET, net, &a4) == 1, (8...32).contains(prefix) else { return .fail(L("invalid network: \(net)/\(String(prefix))")) }
             guard isTunnelIface(iface) else { return .fail(L("not a live tunnel interface: \(iface)")) }
             return run("/sbin/route", ["-q", "-n", "add", "-net", "\(net)/\(prefix)", "-interface", iface])
-        case .steerSet(let iface, let nets):
-            // Лише живий тунель і лише його власна IPv4 як джерело (не з запиту): правило може тільки
-            // віддати мережі тунелю цьому тунелю, а не перехопити чужий трафік у довільний інтерфейс.
-            guard PFSteer.validIface(iface), isTunnelIface(iface), let addr = ifaceIPv4(iface) else {
-                return .fail(L("not a live tunnel interface: \(iface)"))
-            }
-            guard let set = PFSteer.validNets(nets) else { return .fail(L("invalid network: \(nets.joined(separator: " "))")) }
-            return steerSet(iface: iface, address: addr, nets: set)
-        case .steerClear(let iface):
-            // Інтерфейсу вже може не бути (тунель упав) — перевіряється лише формат.
-            guard PFSteer.validIface(iface) else { return .fail(L("not a live tunnel interface: \(iface)")) }
-            return steerClear(iface: iface)
+        case .proxyPAC(let url):
+            if let url { guard ProxyPAC.validURL(url) else { return .fail(L("invalid proxy URL: \(url)")) } }
+            return proxyPAC(url)
 
         // ── DNS ──────────────────────────────────────────────────────────────
         case .dnsSet(let svc, let servers):
@@ -175,7 +166,7 @@ enum Executor {
             return PrivResult(ok: true, output: "*.\(domain) → \(servers.joined(separator: " "))")
         case .dnsOverride(let servers, let iface):
             guard !servers.isEmpty, servers.allSatisfy(isIP) else { return .fail(L("invalid DNS: \(servers.joined(separator: " "))")) }
-            if let iface { guard PFSteer.validIface(iface), isTunnelIface(iface) else { return .fail(L("not a live tunnel interface: \(iface)")) } }
+            if let iface { guard isTunnelIface(iface) else { return .fail(L("not a live tunnel interface: \(iface)")) } }
             guard let store = SCDynamicStoreCreate(nil, "StoneVPNHelper" as CFString, nil, nil) else { return .fail(L("SCDynamicStore unavailable")) }
             var dict: [String: Any] = ["ServerAddresses": servers, "SupplementalMatchDomains": [""], "SearchOrder": 0]
             if let iface { dict["InterfaceName"] = iface }
@@ -231,71 +222,86 @@ enum Executor {
         }
     }
 
-    // ── Пріоритет тунелю через pf (PFSteer) ──────────────────────────────────
-    static func steerStore() -> SCDynamicStore? { SCDynamicStoreCreate(nil, "StoneVPNHelper" as CFString, nil, nil) }
+    // ── Системний PAC для локального проксі (ProxyPAC) ─────────────────────
+    static func proxyStore() -> SCDynamicStore? { SCDynamicStoreCreate(nil, "StoneVPNHelper" as CFString, nil, nil) }
 
-    static func steerStates(_ store: SCDynamicStore) -> [String: PFSteer.State] {
-        PFSteer.states(SCDynamicStoreCopyValue(store, HelperConst.steerKey as CFString) as? [String: Any])
+    static func globalPAC(_ store: SCDynamicStore) -> String? {
+        guard let g = SCDynamicStoreCopyValue(store, "State:/Network/Global/Proxies" as CFString) as? [String: Any],
+              (g["ProxyAutoConfigEnable"] as? Int) == 1 else { return nil }
+        return g["ProxyAutoConfigURLString"] as? String
     }
 
-    static func saveSteer(_ store: SCDynamicStore, _ states: [String: PFSteer.State]) {
-        if states.isEmpty {
-            SCDynamicStoreRemoveValue(store, HelperConst.steerKey as CFString)
-        } else {
-            SCDynamicStoreSetValue(store, HelperConst.steerKey as CFString, states.mapValues(\.dict) as CFDictionary)
+    static func waitGlobalPAC(_ store: SCDynamicStore, _ url: String) -> Bool {
+        for _ in 0..<10 {
+            if globalPAC(store) == url { return true }
+            usleep(150_000)
         }
+        return false
     }
 
-    static func steerSet(iface: String, address: String, nets: [String]) -> PrivResult {
-        let pfctl = "/sbin/pfctl"
-        // Без `nat-anchor/anchor "com.apple/*"` у головному наборі (його вантажить launchd з /etc/pf.conf)
-        // наш якір ніхто б не викликав — краще чесна помилка, ніж «правило є, а трафік — ні».
-        guard PFSteer.mainRulesetLoadsAnchors(nat: run(pfctl, ["-s", "nat"]).output, rules: run(pfctl, ["-s", "rules"]).output) else {
-            return .fail(L("pf does not load the com.apple anchors (/etc/pf.conf was changed?) — the rule would have no effect"))
-        }
-        let anchor = PFSteer.anchor(iface)
-        let load = run(pfctl, ["-a", anchor, "-f", "-"], stdin: PFSteer.rules(iface: iface, address: address, nets: nets))
-        guard load.ok else { return .fail(L("pf rejected the rule: \(load.output)")) }
-        guard let store = steerStore() else { return .fail(L("SCDynamicStore unavailable")) }
-        var states = steerStates(store)
-        // Один токен на якір: повторний steerSet (інші мережі) лише перезавантажує правила.
-        var token = states[iface]?.token
-        if token == nil { token = PFSteer.token(fromEnableOutput: run(pfctl, ["-E"]).output) }
-        guard token != nil else {
-            _ = run(pfctl, ["-a", anchor, "-F", "all"])
-            return .fail(L("could not enable pf"))
-        }
-        states[iface] = PFSteer.State(address: address, nets: nets, token: token)
-        saveSteer(store, states)
-        return PrivResult(ok: true, output: L("\(iface) has priority for \(nets.joined(separator: ", "))"))
-    }
-
-    static func steerClear(iface: String) -> PrivResult {
-        let pfctl = "/sbin/pfctl"
-        _ = run(pfctl, ["-a", PFSteer.anchor(iface), "-F", "all"])
-        guard let store = steerStore() else { return .fail(L("SCDynamicStore unavailable")) }
-        var states = steerStates(store)
-        if let t = states[iface]?.token { _ = run(pfctl, ["-X", t]) }
-        states[iface] = nil
-        saveSteer(store, states)
-        return PrivResult(ok: true, output: L("\(iface): priority rule removed"))
-    }
-
-    /// Перша IPv4 інтерфейсу.
-    static func ifaceIPv4(_ s: String) -> String? {
-        var ifap: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifap) == 0, let first = ifap else { return nil }
-        defer { freeifaddrs(ifap) }
-        var p: UnsafeMutablePointer<ifaddrs>? = first
-        while let cur = p {
-            if String(cString: cur.pointee.ifa_name) == s, let sa = cur.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
-                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                var a = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
-                if inet_ntop(AF_INET, &a, &buf, socklen_t(INET_ADDRSTRLEN)) != nil { return String(cString: buf) }
+    /// Повернути один запис із резервної копії.
+    static func restoreProxies(_ store: SCDynamicStore, key: String, original: [String: Any]) {
+        if key.hasPrefix("Setup:") {
+            let svc = String(key.dropFirst(6))
+            guard networkServices().contains(svc) else { return }
+            if let u = original["URL"] as? String, !u.isEmpty {
+                _ = run("/usr/sbin/networksetup", ["-setautoproxyurl", svc, u])
             }
-            p = cur.pointee.ifa_next
+            _ = run("/usr/sbin/networksetup", ["-setautoproxystate", svc, (original["Enabled"] as? Bool) == true ? "on" : "off"])
+        } else if original[ProxyPAC.absentMarker] != nil {
+            SCDynamicStoreRemoveValue(store, key as CFString)
+        } else if SCDynamicStoreCopyValue(store, key as CFString) != nil {
+            // Сервіс ще живий — повернути оригінал; зниклому не створювати запис наново.
+            SCDynamicStoreSetValue(store, key as CFString, original as CFDictionary)
         }
-        return nil
+    }
+
+    static func proxyPAC(_ url: String?) -> PrivResult {
+        guard let store = proxyStore() else { return .fail(L("SCDynamicStore unavailable")) }
+        let backupKey = HelperConst.proxyDisplacedKey as CFString
+        var backup = SCDynamicStoreCopyValue(store, backupKey) as? [String: [String: Any]] ?? [:]
+        func save() {
+            if backup.isEmpty { SCDynamicStoreRemoveValue(store, backupKey) } else { SCDynamicStoreSetValue(store, backupKey, backup as CFDictionary) }
+        }
+        guard let url else {
+            for (k, orig) in backup { restoreProxies(store, key: k, original: orig) }
+            backup = [:]
+            save()
+            return PrivResult(ok: true, output: L("system proxy restored"))
+        }
+        guard let primary = (SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any])?["PrimaryService"] as? String,
+              primary.range(of: #"^[0-9A-Za-z.-]+$"#, options: .regularExpression) != nil else {
+            return .fail(L("no primary network service"))
+        }
+        // 1) State-запис первинного сервісу (configd бере його, якщо він є — NE/IKEv2 VPN).
+        let stateKey = "State:/Network/Service/\(primary)/Proxies"
+        for (k, orig) in backup where k != stateKey && !k.hasPrefix("Setup:") {
+            restoreProxies(store, key: k, original: orig)          // первинний змінився — старому повернути
+            backup[k] = nil
+        }
+        let cur = SCDynamicStoreCopyValue(store, stateKey as CFString) as? [String: Any]
+        if backup[stateKey] == nil { backup[stateKey] = cur ?? [ProxyPAC.absentMarker: true] }
+        var dict = cur ?? (SCDynamicStoreCopyValue(store, "Setup:/Network/Service/\(primary)/Proxies" as CFString) as? [String: Any]) ?? [:]
+        dict["ProxyAutoConfigEnable"] = 1
+        dict["ProxyAutoConfigURLString"] = url
+        SCDynamicStoreSetValue(store, stateKey as CFString, dict as CFDictionary)
+        save()
+        if waitGlobalPAC(store, url) { return PrivResult(ok: true, output: L("system proxy → \(url)")) }
+        // 2) configd узяв Setup (звичайний Wi-Fi/Ethernet) — через networksetup, з оригіналом у копії.
+        guard let svc = (SCDynamicStoreCopyValue(store, "Setup:/Network/Service/\(primary)" as CFString) as? [String: Any])?["UserDefinedName"] as? String,
+              networkServices().contains(svc) else {
+            return .fail(L("the system did not take the proxy setting"))
+        }
+        let setupKey = "Setup:\(svc)"
+        if backup[setupKey] == nil {
+            let g = ProxyPAC.parseGetAutoProxy(run("/usr/sbin/networksetup", ["-getautoproxyurl", svc]).output)
+            backup[setupKey] = ["URL": g.url ?? "", "Enabled": g.enabled]
+            save()
+        }
+        _ = run("/usr/sbin/networksetup", ["-setautoproxyurl", svc, url])
+        _ = run("/usr/sbin/networksetup", ["-setautoproxystate", svc, "on"])
+        return waitGlobalPAC(store, url) ? PrivResult(ok: true, output: L("system proxy → \(url)"))
+            : .fail(L("the system did not take the proxy setting"))
     }
 
     /// /var/run/stonevpn (root 0700) — копії профілів, які читає openvpn (там ключі: лише root).

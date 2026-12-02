@@ -52,7 +52,10 @@ public final class SystemStore: @unchecked Sendable {
         }
         n.displacedDNS = (value(HelperConst.dnsDisplacedKey)?.keys).map { Array($0) }?
             .compactMap { Parse.firstMatch("^State:/Network/Service/(.*)/DNS$", $0) }.sorted() ?? []
-        n.steer = PFSteer.states(value(HelperConst.steerKey))
+        if let g = value("State:/Network/Global/Proxies"), (g["ProxyAutoConfigEnable"] as? Int) == 1 {
+            n.pacURL = g["ProxyAutoConfigURLString"] as? String
+        }
+        n.proxyDisplaced = value(HelperConst.proxyDisplacedKey) != nil
         return n
     }
 

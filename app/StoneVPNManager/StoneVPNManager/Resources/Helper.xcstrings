@@ -1,17 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "%@ has priority for %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@ має пріоритет для %2$@"
-          }
-        }
-      }
-    },
     "%@ is connected — disconnect it first" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45,17 +34,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@: ім'я не підходить для wg-quick (*.conf, [a-zA-Z0-9_=+.-], до 15 символів)"
-          }
-        }
-      }
-    },
-    "%@: priority rule removed" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@: правило пріоритету прибрано"
           }
         }
       }
@@ -265,17 +243,6 @@
         }
       }
     },
-    "could not enable pf" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "не вдалося увімкнути pf"
-          }
-        }
-      }
-    },
     "could not read the request" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -386,17 +353,6 @@
         }
       }
     },
-    "invalid network: %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "невірна мережа: %@"
-          }
-        }
-      }
-    },
     "invalid network: %@/%@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -419,6 +375,17 @@
         }
       }
     },
+    "invalid proxy URL: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "невірна адреса проксі: %@"
+          }
+        }
+      }
+    },
     "log unavailable: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -426,6 +393,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "лог недоступний: %@"
+          }
+        }
+      }
+    },
+    "no primary network service" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "немає основного мережевого сервісу"
           }
         }
       }
@@ -507,28 +485,6 @@
         }
       }
     },
-    "pf does not load the com.apple anchors (/etc/pf.conf was changed?) — the rule would have no effect" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "pf не підвантажує якорі com.apple (змінено /etc/pf.conf?) — правило ні на що не вплинуло б"
-          }
-        }
-      }
-    },
-    "pf rejected the rule: %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "pf відхилив правило: %@"
-          }
-        }
-      }
-    },
     "primary DNS — chosen by the system" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -584,6 +540,28 @@
         }
       }
     },
+    "system proxy restored" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "системний проксі повернуто"
+          }
+        }
+      }
+    },
+    "system proxy → %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "системний проксі → %@"
+          }
+        }
+      }
+    },
     "the config changed during the check — try again" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -624,6 +602,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "профіль має належати вам: %@"
+          }
+        }
+      }
+    },
+    "the system did not take the proxy setting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "система не прийняла налаштування проксі"
           }
         }
       }
