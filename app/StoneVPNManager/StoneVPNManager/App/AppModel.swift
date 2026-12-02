@@ -209,6 +209,9 @@ final class AppModel {
         NotificationHandler.shared.install()
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         helper.onUnreachable = { Task { @MainActor in await AppModel.shared.helperDidNotRespond() } }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppModel.shared.releaseProxyOnQuit() }
+        }
         Task { await ensureHelperCurrent() }
         Task { await refresh(forceSlow: true) }
         Task {
@@ -281,14 +284,14 @@ final class AppModel {
     /// працюють і тоді, коли таблиця маршрутів веде їхню адресу в інший VPN. Перевіряємо так само —
     /// з адреси тунелю. Наш основний DNS без прив'язки до інтерфейсу іде за таблицею — без `-b`.
     func dnsProbeSources(_ net: NetworkInfo? = nil) -> [String: String] {
-        // Основний DNS на DNS NE-тунелю ставиться scoped (scopedIface) — тоді й перевірка з адреси тунелю.
-        let ov = (net ?? snap.network).dnsOverride ?? []
-        let ovScoped = dnsCandidates.first { $0.servers == ov }.flatMap(scopedIface) != nil
-        let override = ovScoped ? [] : Set(ov)
+        // Основний DNS, прив'язаний до utun (InterfaceName у записі), — scoped, тож і перевірка з адреси
+        // тунелю; без прив'язки він іде за таблицею — тоді без `-b`, інакше мертвий виглядав би живим.
+        let n = net ?? snap.network
+        let override = n.dnsOverrideIface != nil ? [] : Set(n.dnsOverride ?? [])
         var out: [String: String] = [:]
         for s in snap.sessions where s.state == .up && (s.backend == .defguard || s.backend == .cisco) {
-            guard let a = s.address, !a.isEmpty, !a.contains(":") else { continue }
-            for d in s.dnsServers where !override.contains(d) { out[d] = a }
+            guard let a = s.address, Parse.ipv4(a) != nil else { continue }
+            for d in s.dnsServers where !override.contains(d) && Parse.ipv4(d) != nil { out[d] = a }
         }
         return out
     }
@@ -916,7 +919,12 @@ final class AppModel {
             }
             // Пріоритет тунелю (проксі + системний PAC) потрібен лише поки живі обидва: Cisco і Defguard.
             // Без helper фонова перевірка PAC не прибере, тож тут — з паролем, як і саме відключення.
-            if p.backend == .cisco || p.backend == .defguard, ProxyPAC.isOurs(snap.network.pacURL) || snap.network.proxyDisplaced {
+            // Інший тунель Defguard, що теж має пріоритет, лишається — PAC йому ще потрібен (оновить reconcile).
+            let lastUser = p.backend == .cisco || (p.backend == .defguard && proxyRoutes.allSatisfy { $0.name == p.key })
+            if lastUser, ProxyPAC.isOurs(snap.network.pacURL) || snap.network.proxyDisplaced {
+                tunnelProxy.stop()
+                proxyPort = nil
+                proxyRoutes = []
                 try? await actions.setPAC(nil)
             }
             // DNS після down: Defguard/Cisco відновлюють свій самі → лише flush.
@@ -979,7 +987,10 @@ final class AppModel {
                 if await reasserts(s.name).count >= 2 { stale.insert(s.name) }
                 continue
             }
-            if await actions.probeAll(s.dnsServers, sources: s.address.map { a in Dictionary(s.dnsServers.map { ($0, a) }, uniquingKeysWith: { x, _ in x }) } ?? [:]).values.contains(true) { continue }
+            // Лише IPv4-сервери отримують IPv4-джерело: `dig -b 10.x @fd00::53` просто впав би.
+            let src = s.address.flatMap { Parse.ipv4($0) != nil ? $0 : nil }
+            let bound = src.map { a in Dictionary(s.dnsServers.filter { Parse.ipv4($0) != nil }.map { ($0, a) }, uniquingKeysWith: { x, _ in x }) } ?? [:]
+            if await actions.probeAll(s.dnsServers, sources: bound).values.contains(true) { continue }
             if primaryOnline == false { continue }          // немає інтернету — сесія не винна
             if dgStale.contains(s.name) { stale.insert(s.name); continue }
             let ev = await reasserts(s.name)
@@ -1010,12 +1021,14 @@ final class AppModel {
             }
             return
         }
-        var servers = (dnsCandidates.first { $0.id == prefs.primaryDNSChoice } ?? dnsCandidates.first { $0.kind != .fixed })?.servers ?? []
+        let pick = dnsCandidates.first { $0.id == prefs.primaryDNSChoice } ?? dnsCandidates.first { $0.kind != .fixed }
+        var servers = pick?.servers ?? []
         if servers.isEmpty, let u = n.primaryUUID, !n.primaryIsTunnel { servers = reader.store.serviceDNS(u).filter { !dead.contains($0) } }
         if servers.isEmpty { servers = config.restoreServers }
         if servers.isEmpty { servers = ["1.1.1.1"] }
         if dnsFailover == nil { failoverPrev = n.dnsOverride }
-        do { try await actions.setPrimaryDNS(servers) } catch { toast = "DNS failover: \(error.localizedDescription)"; return }
+        let iface = pick.flatMap { $0.servers == servers ? scopedIface($0) : nil }
+        do { try await actions.setPrimaryDNS(servers, iface: iface) } catch { toast = "DNS failover: \(error.localizedDescription)"; return }
         dnsFailover = servers
         try? await actions.dnsFlush()
         toast = String(localized: "DNS temporarily on \(servers.joined(separator: " ")) — the resolver of the expired Defguard session is silent")
@@ -1027,7 +1040,8 @@ final class AppModel {
         guard let f = dnsFailover, busy.isEmpty else { return }
         if snap.network.dnsOverride == f {
             let prev = failoverPrev.flatMap { pv in dnsCandidates.contains { $0.servers == pv } ? pv : nil }
-            do { try await actions.setPrimaryDNS(prev) } catch { return }
+            let iface = prev.flatMap { pv in dnsCandidates.first { $0.servers == pv }.flatMap(scopedIface) }
+            do { try await actions.setPrimaryDNS(prev, iface: iface) } catch { return }
             try? await actions.dnsFlush()
             scheduleRefresh()
         }

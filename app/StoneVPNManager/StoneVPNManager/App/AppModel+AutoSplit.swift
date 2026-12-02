@@ -15,7 +15,7 @@ extension AppModel {
         let rows = snap.routes
         // Лише DNS *наших* сесій: DNS чужого VPN (ClearVPN) нічого не каже про тунель правила.
         // Сесія, чиї маршрути стер Cisco, свій DNS не несе для /etc/resolver: такі запити не scoped,
-        // ідуть за таблицею в Cisco (порт 53 він пропускає своїм pf-правилом раніше за наше).
+        // ідуть за таблицею в Cisco (scoped буває лише DNS-запис самого тунелю чи наш основний DNS).
         let cut = Set(neRouteIssues.map(\.id))
         let tunnelDNS = Set(dnsCandidates.filter { $0.kind == .tunnel && !cut.contains($0.id) }.flatMap(\.servers))
         return { tunnelDNS.contains($0) || Parse.tunnelCarries($0, rows: rows) }

@@ -265,6 +265,17 @@
         }
       }
     },
+    "could not save the original proxy settings" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "не вдалося зберегти початкові налаштування проксі"
+          }
+        }
+      }
+    },
     "could not write the primary DNS" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -613,6 +624,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "система не прийняла налаштування проксі"
+          }
+        }
+      }
+    },
+    "this network already uses a proxy (PAC or manual) — the system proxy is left as is" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ця мережа вже має проксі (PAC або ручний) — системний проксі лишається як є"
           }
         }
       }

@@ -24,12 +24,17 @@ struct NERouteIssue: Identifiable, Equatable {
     /// …і проксі працює, а системний PAC веде на нього.
     var steered = false
     var proxyPort: UInt16 = 0
+    /// Мережа має власний проксі — системний PAC не чіпаємо, проксі лише для вказаних програм.
+    var systemProxyKept = false
 
     /// Конфлікт із живим Cisco, який стирає маршрути: вибір «хто головний».
     var ciscoConflict: Bool { ciscoUp && byCisco }
 
     var text: String {
         let nets = missing.joined(separator: ", ")
+        if steered, systemProxyKept {
+            return String(localized: "\(label) has priority over Cisco for \(nets) through StoneVPN's local proxy, but this network already uses its own proxy, so the system proxy is left as is: point apps at socks5h://127.0.0.1:\(String(proxyPort)) (Terminal: ALL_PROXY=socks5h://127.0.0.1:\(String(proxyPort))).")
+        }
         if steered {
             return String(localized: "\(label) has priority over Cisco for \(nets): browsers and apps that use the system proxy reach it through StoneVPN's local proxy, which connects from the tunnel's address. Terminal: ALL_PROXY=socks5h://127.0.0.1:\(String(proxyPort)).")
         }
@@ -70,13 +75,12 @@ extension AppModel {
             }
             var issue = NERouteIssue(id: key, label: label, iface: ifc, missing: missing, ciscoUp: ciscoUp, byCisco: byCisco,
                                      preferred: prefs.tunnelPriority.contains(key))
-            // Пріоритет над Cisco: проксі з адреси тунелю. Уже працюючий проксі тримаємо й до
-            // підтвердження з логу (після перезапуску застосунку neCiscoConfirmed порожній).
-            if issue.preferred, ciscoUp, byCisco || proxyRoutes.contains(where: { $0.name == key }),
-               let src = s.address, !src.isEmpty {
+            // Пріоритет над Cisco — явний вибір для цієї локації: проксі з адреси тунелю одразу, не чекаючи
+            // підтвердження з логу (після перезапуску застосунку його ще немає, а вікно логу коротке).
+            // Якщо маршрути стер не Cisco, проксі однаково працює: з'єднання з адреси тунелю йдуть у нього.
+            if issue.preferred, ciscoUp, let route = proxyRoute(for: s, key: key) {
                 issue.byCisco = true
-                wanted.append(ProxyRoute(name: key, source: src, dns: s.dnsServers, nets: s.declaredRoutes,
-                                         domains: tunnelDomains(key, dns: s.dnsServers)))
+                wanted.append(route)
                 found.append(issue)
                 continue
             }
@@ -98,6 +102,7 @@ extension AppModel {
         for i in found.indices where wanted.contains(where: { $0.name == found[i].id }) {
             found[i].steered = applied
             found[i].proxyPort = proxyPort ?? 0
+            found[i].systemProxyKept = snap.network.foreignProxy
         }
         let fresh = found.filter { f in
             !f.steered && !neRouteIssues.contains { $0.id == f.id && $0.ciscoUp == f.ciscoUp && $0.byCisco == f.byCisco && $0.steered == f.steered }
@@ -117,7 +122,17 @@ extension AppModel {
         return d.sorted()
     }
 
-    /// Привести проксі й системний PAC до `routes`. true — проксі працює і PAC веде на нього.
+    /// Маршрут проксі для сесії: лише IPv4 (тунелі з IPv4-адресою; IPv6-DNS для A-запиту з IPv4 не годиться).
+    func proxyRoute(for s: Session, key: String) -> ProxyRoute? {
+        guard let src = s.address, Parse.ipv4(src) != nil else { return nil }
+        let dns = s.dnsServers.filter { Parse.ipv4($0) != nil }
+        return ProxyRoute(name: key, source: src, dns: dns, nets: s.declaredRoutes, domains: tunnelDomains(key, dns: dns))
+    }
+
+    /// Привести проксі й системний PAC до `routes`. true — проксі працює і PAC веде на нього (будь-яка
+    /// версія `?v=` на тому самому порту: вміст PAC проксі вже віддає новий, а нова версія лише змушує
+    /// браузер його перечитати — її ставимо, щойно можна). Мережа з власним проксі — PAC не чіпаємо,
+    /// пріоритет діє для програм, яким вказано проксі (true).
     /// У фоні PAC змінюється лише через helper (без пароля) і не частіше ніж раз на 30 с.
     @discardableResult
     func reconcileProxy(_ routes: [ProxyRoute], interactive: Bool) async -> Bool {
@@ -133,17 +148,24 @@ extension AppModel {
             }
             return false
         }
+        let proxy = tunnelProxy
+        let preferred = UInt16(clamping: min(max(prefs.proxyPort, 1024), 65000))
         let port: UInt16
-        do { port = try tunnelProxy.start(preferredPort: UInt16(clamping: prefs.proxyPort)) } catch {
+        do {
+            // Запуск чекає на слухача (до кількох секунд) — не на головному потоці.
+            port = try await Task.detached { try proxy.start(preferredPort: preferred) }.value
+        } catch {
             if interactive { toast = String(localized: "Local proxy: \(error.localizedDescription)") }
             return false
         }
-        tunnelProxy.update(routes: routes)
+        proxy.update(routes: routes)
         proxyPort = port
         proxyRoutes = routes
+        if n.foreignProxy { return true }
         let url = ProxyPlan.pacURL(port: port, routes: routes)
         if n.pacURL == url { return true }
-        guard interactive || (canRestoreRoutesSilently && Date().timeIntervalSince(pacTried) > 30) else { return false }
+        let samePort = n.pacURL?.hasPrefix("http://127.0.0.1:\(port)/stonevpn.pac") ?? false
+        guard interactive || (canRestoreRoutesSilently && Date().timeIntervalSince(pacTried) > 30) else { return samePort }
         pacTried = Date()
         do {
             try await (interactive ? actions : quietActions).setPAC(url)
@@ -151,8 +173,24 @@ extension AppModel {
             return true
         } catch {
             if interactive { toast = String(localized: "System proxy: \(error.localizedDescription)") }
-            return false
+            return samePort
         }
+    }
+
+    /// Вихід із застосунку: проксі зникає разом із процесом, тож і системний PAC на нього — прибрати
+    /// (лише через helper без пароля; без нього PAC лишається, але з `; DIRECT` браузер іде напряму,
+    /// а наступний запуск прибере його сам).
+    func releaseProxyOnQuit() {
+        tunnelProxy.stop()
+        let n = snap.network
+        guard ProxyPAC.isOurs(n.pacURL) || n.proxyDisplaced, canRestoreRoutesSilently else { return }
+        let quiet = quietActions
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            try? await quiet.setPAC(nil)
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 3)
     }
 
     /// Лог vpnagentd лише від підключення сесії (або появи проблеми) — не за 6 годин; у фоні.
@@ -189,11 +227,11 @@ extension AppModel {
         if !prefs.tunnelPriority.contains(i.id) { prefs.tunnelPriority.append(i.id) }
         Task {
             var routes = proxyRoutes.filter { $0.name != i.id }
-            if let s = snap.sessions.first(where: { $0.profileKey == i.id && $0.state == .up }), let src = s.address, !src.isEmpty {
-                routes.append(ProxyRoute(name: i.id, source: src, dns: s.dnsServers, nets: s.declaredRoutes,
-                                         domains: tunnelDomains(i.id, dns: s.dnsServers)))
+            if let s = snap.sessions.first(where: { $0.profileKey == i.id && $0.state == .up }), let r = proxyRoute(for: s, key: i.id) {
+                routes.append(r)
             }
-            if await reconcileProxy(routes, interactive: true), let p = proxyPort {
+            // Мережа з власним проксі: PAC не ставився — пояснює банер, тост «системний проксі встановлено» був би неправдою.
+            if await reconcileProxy(routes, interactive: true), let p = proxyPort, !snap.network.foreignProxy {
                 toast = String(localized: "\(i.label) now has priority over Cisco: local proxy 127.0.0.1:\(String(p)), system proxy set.")
             }
             await refresh()

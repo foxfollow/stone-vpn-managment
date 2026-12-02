@@ -29,7 +29,8 @@ public struct ProxyRoute: Sendable, Equatable, Hashable {
         self.source = source
         self.dns = dns
         self.nets = nets
-        self.domains = domains.map(ProxyPlan.normalizeDomain).filter { !$0.isEmpty }
+        // Лише справжні імена хостів: домени вставляються в JS PAC, лапка зламала б (або підмінила) його.
+        self.domains = domains.map(ProxyPlan.normalizeDomain).filter(ProxyPlan.isHostname)
     }
 }
 
@@ -40,6 +41,11 @@ public enum ProxyPlan {
         while s.hasPrefix(".") { s.removeFirst() }
         while s.hasSuffix(".") { s.removeLast() }
         return s
+    }
+
+    public static func isHostname(_ s: String) -> Bool {
+        !s.isEmpty && s.count <= 253
+            && s.range(of: #"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"#, options: .regularExpression) != nil
     }
 
     static func netMask(_ net: String) -> (UInt32, UInt32)? {
@@ -86,6 +92,8 @@ public enum ProxyPlan {
 
     /// PAC: домени тунелів і IP у їхніх мережах — у проксі; ім'я поза доменами, що резолвиться
     /// (системним DNS, напр. catch-all резолвером Defguard) в мережу тунелю, — теж; решта DIRECT.
+    /// `; DIRECT` після проксі: якщо проксі вже не працює (застосунок закрито, PAC ще не прибрано),
+    /// браузер іде напряму, а не впирається в закритий порт.
     public static func pac(routes: [ProxyRoute], port: UInt16) -> String {
         let domains = Array(Set(routes.flatMap(\.domains))).sorted()
         let nets = Array(Set(routes.flatMap(\.nets))).sorted().compactMap { n -> String? in
@@ -96,7 +104,7 @@ public enum ProxyPlan {
         return """
         // StoneVPN Manager — tunnel priority (generated)
         function FindProxyForURL(url, host) {
-          var p = "SOCKS5 127.0.0.1:\(port); SOCKS 127.0.0.1:\(port)";
+          var p = "SOCKS5 127.0.0.1:\(port); SOCKS 127.0.0.1:\(port); DIRECT";
           host = host.toLowerCase();
           var d = [\(d)];
           for (var i = 0; i < d.length; i++) {
@@ -206,7 +214,24 @@ public enum ProxyPlan {
               let line = head.split(separator: "\r\n", omittingEmptySubsequences: false).first else { return .invalid(.http) }
         let parts = line.split(separator: " ")
         guard parts.count >= 2 else { return .invalid(.http) }
-        if parts[0] == "GET", parts[1].hasPrefix("/stonevpn.pac") { return .pac(consumed: consumed) }
+        if parts[0] == "GET", parts[1].hasPrefix("/stonevpn.pac") {
+            // PAC — лише системному завантажувачу: Host має бути loopback (не DNS rebinding), і без
+            // Origin / Sec-Fetch-Site (сторінка браузера, що вантажить його як <script>).
+            var host: String?
+            for h in head.split(separator: "\r\n").dropFirst() {
+                let kv = h.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                guard kv.count == 2 else { continue }
+                switch kv[0].lowercased() {
+                case "host": host = kv[1].lowercased()
+                case "origin", "sec-fetch-site", "sec-fetch-mode": return .invalid(.http)
+                default: break
+                }
+            }
+            guard let host, host == "127.0.0.1" || host.hasPrefix("127.0.0.1:") || host == "localhost" || host.hasPrefix("localhost:") else {
+                return .invalid(.http)
+            }
+            return .pac(consumed: consumed)
+        }
         guard parts[0] == "CONNECT" else { return .invalid(.http) }
         let target = String(parts[1])
         guard let colon = target.lastIndex(of: ":"), let port = UInt16(target[target.index(after: colon)...]) else { return .invalid(.http) }
@@ -226,7 +251,7 @@ public enum ProxyPlan {
 
     public static func pacResponse(_ body: String) -> [UInt8] {
         let b = Array(body.utf8)
-        let h = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nCache-Control: no-cache\r\nContent-Length: \(b.count)\r\nConnection: close\r\n\r\n"
+        let h = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-cache\r\nContent-Length: \(b.count)\r\nConnection: close\r\n\r\n"
         return Array(h.utf8) + b
     }
 

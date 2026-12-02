@@ -177,7 +177,7 @@ struct PopoverView: View {
             if i.steered {
                 Banner(color: .blue, text: i.text, action: String(localized: "Give Back to Cisco")) { model.yieldToCisco(i) }
             } else if i.ciscoConflict {
-                // Хто головний у спільних мережах: Defguard (правило pf) або Cisco (відключити його).
+                // Хто головний у спільних мережах: Defguard (локальний проксі з адреси тунелю) або Cisco (відключити його).
                 Banner(color: .red, text: i.text,
                        action: i.preferred ? String(localized: "Retry Priority") : String(localized: "Prefer Defguard"),
                        secondary: (String(localized: "Disconnect Cisco"), { model.resolveNERouteIssue(i) })) {

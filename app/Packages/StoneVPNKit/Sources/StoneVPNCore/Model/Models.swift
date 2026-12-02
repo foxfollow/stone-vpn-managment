@@ -151,6 +151,10 @@ public struct NetworkInfo: Sendable, Equatable {
     public var pacURL: String?
     /// helper змінив Proxies якогось сервісу й тримає оригінал (proxyPAC) — є що повертати.
     public var proxyDisplaced = false
+    /// Мережа має власний проксі (чужий PAC / ручний) — наш PAC тоді не ставиться (ProxyPAC.isForeign).
+    public var foreignProxy = false
+    /// utun, до якого прив'язано наш основний DNS (InterfaceName запису), — тоді він scoped.
+    public var dnsOverrideIface: String?
     public var primaryIsTunnel: Bool { primaryIface.map(Parse.isTunnelIface) ?? false }
 }
 

@@ -134,6 +134,16 @@
         }
       }
     },
+    "%@ has priority over Cisco for %@ through StoneVPN's local proxy, but this network already uses its own proxy, so the system proxy is left as is: point apps at socks5h://127.0.0.1:%@ (Terminal: ALL_PROXY=socks5h://127.0.0.1:%@)." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ має пріоритет над Cisco для %2$@ через локальний проксі StoneVPN, але ця мережа вже має власний проксі, тож системний проксі лишається як є: вкажіть програмам socks5h://127.0.0.1:%3$@ (термінал: ALL_PROXY=socks5h://127.0.0.1:%4$@)."
+          }
+        }
+      }
+    },
     "%@ has priority over Cisco for %@: browsers and apps that use the system proxy reach it through StoneVPN's local proxy, which connects from the tunnel's address. Terminal: ALL_PROXY=socks5h://127.0.0.1:%@." : {
       "localizations" : {
         "uk" : {

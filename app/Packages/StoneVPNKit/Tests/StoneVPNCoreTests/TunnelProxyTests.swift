@@ -2,6 +2,16 @@ import Foundation
 import Testing
 @testable import StoneVPNCore
 
+@Suite struct TunnelProxyPortTests {
+    /// Порт під кінець діапазону не обертається через 0 (було: краш «Range requires lowerBound <= upperBound»).
+    @Test func startsNearTopOfPortRange() throws {
+        let p = TunnelProxy()
+        defer { p.stop() }
+        let port = try p.start(preferredPort: 65534)
+        #expect(port >= 65534)
+    }
+}
+
 @Suite struct ProxyPlanTests {
     let routes = [
         ProxyRoute(name: "A", source: "192.0.2.4", dns: ["192.0.2.53"], nets: ["198.51.100.0/23", "203.0.113.20/32"], domains: ["*.Example.com.", "corp.example.net"]),
@@ -17,6 +27,11 @@ import Testing
         #expect(ProxyPlan.route(forHost: "example.org", in: routes) == nil)
     }
 
+    @Test func dropsDomainsThatAreNotHostnames() {
+        let r = ProxyRoute(name: "x", source: "192.0.2.4", dns: [], nets: [], domains: ["ok.example.com", "corp\"x", "a b", "", "-bad.example", "Good.Example.NET."])
+        #expect(r.domains == ["ok.example.com", "good.example.net"])
+    }
+
     @Test func routesByIPLongestPrefix() {
         #expect(ProxyPlan.route(forHost: "198.51.101.7", in: routes)?.name == "A")
         #expect(ProxyPlan.route(forHost: "198.51.7.1", in: routes)?.name == "B")
@@ -26,7 +41,7 @@ import Testing
 
     @Test func pacListsDomainsAndNets() {
         let pac = ProxyPlan.pac(routes: routes, port: 47080)
-        #expect(pac.contains("SOCKS5 127.0.0.1:47080"))
+        #expect(pac.contains("SOCKS5 127.0.0.1:47080; SOCKS 127.0.0.1:47080; DIRECT"))
         #expect(pac.contains("\"example.com\""))
         #expect(pac.contains("[\"198.51.100.0\", \"255.255.254.0\"]"))
         #expect(pac.contains("[\"203.0.113.20\", \"255.255.255.255\"]"))
@@ -58,8 +73,14 @@ import Testing
         let c = Array("CONNECT git.example.com:443 HTTP/1.1\r\nHost: git.example.com:443\r\n\r\nXX".utf8)
         #expect(ProxyPlan.parse(c, greeted: false) == .connect(host: "git.example.com", port: 443, kind: .http, consumed: c.count - 2))
         #expect(ProxyPlan.parse(Array("CONNECT git.example.com:443 HTTP/1.1\r\n".utf8), greeted: false) == .incomplete)
-        let pac = Array("GET /stonevpn.pac?v=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".utf8)
+        let pac = Array("GET /stonevpn.pac?v=1 HTTP/1.1\r\nHost: 127.0.0.1:47080\r\n\r\n".utf8)
         #expect(ProxyPlan.parse(pac, greeted: false) == .pac(consumed: pac.count))
+        // DNS rebinding (чужий Host) і сторінка браузера (Origin / Sec-Fetch-*) PAC не отримують.
+        #expect(ProxyPlan.parse(Array("GET /stonevpn.pac HTTP/1.1\r\nHost: attacker.example:47080\r\n\r\n".utf8), greeted: false) == .invalid(.http))
+        #expect(ProxyPlan.parse(Array("GET /stonevpn.pac HTTP/1.1\r\n\r\n".utf8), greeted: false) == .invalid(.http))
+        #expect(ProxyPlan.parse(Array("GET /stonevpn.pac HTTP/1.1\r\nHost: 127.0.0.1:47080\r\nSec-Fetch-Site: cross-site\r\n\r\n".utf8), greeted: false) == .invalid(.http))
+        #expect(ProxyPlan.parse(Array("GET /stonevpn.pac HTTP/1.1\r\nHost: localhost:47080\r\nOrigin: https://example.com\r\n\r\n".utf8), greeted: false) == .invalid(.http))
+        #expect(ProxyPlan.pacResponse("x").count > 0 && String(decoding: ProxyPlan.pacResponse("x"), as: UTF8.self).contains("nosniff"))
         #expect(ProxyPlan.parse(Array("GET http://example.com/ HTTP/1.1\r\n\r\n".utf8), greeted: false) == .invalid(.http))
     }
 
@@ -103,9 +124,12 @@ import Testing
             return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         }
         let socks = curl(["--socks5-hostname", "127.0.0.1:\(port)", f[4]])
+        // PAC з чужим Host (DNS rebinding) — відмова.
+        let rebind = curl(["-H", "Host: attacker.example", "http://127.0.0.1:\(port)/stonevpn.pac"])
         let http = curl(["--proxy", "http://127.0.0.1:\(port)", f[4]])
         let pac = curl(["http://127.0.0.1:\(port)/stonevpn.pac"])
-        print("live proxy: socks5h=\(socks) connect=\(http) pac=\(pac)")
+        print("live proxy: socks5h=\(socks) connect=\(http) pac=\(pac) rebind=\(rebind)")
+        #expect(rebind != "200")
         #expect(socks != "000")
         #expect(http != "000")
         #expect(pac == "200")
@@ -125,6 +149,18 @@ import StoneVPNShared
         #expect(ProxyPAC.isOurs("http://127.0.0.1:47081/stonevpn.pac?v=1"))
         #expect(!ProxyPAC.isOurs("http://proxy.example.com/wpad.dat"))
         #expect(!ProxyPAC.isOurs(nil))
+    }
+
+    @Test func detectsForeignProxyAndStripsOurs() {
+        #expect(!ProxyPAC.isForeign(nil))
+        #expect(!ProxyPAC.isForeign(["FTPPassive": 1]))
+        #expect(ProxyPAC.isForeign(["HTTPEnable": 1, "HTTPProxy": "proxy.example.com", "HTTPPort": 3128]))
+        #expect(ProxyPAC.isForeign(["ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": "http://proxy.example.com/wpad.dat"]))
+        #expect(!ProxyPAC.isForeign(["ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": "http://127.0.0.1:47080/stonevpn.pac?v=1"]))
+        let s = ProxyPAC.strippingOurs(["FTPPassive": 1, "ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": "http://127.0.0.1:47080/stonevpn.pac"])
+        #expect(s["ProxyAutoConfigURLString"] == nil && (s["ProxyAutoConfigEnable"] as? Int) == 0 && (s["FTPPassive"] as? Int) == 1)
+        let keep = ProxyPAC.strippingOurs(["ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": "http://proxy.example.com/wpad.dat"])
+        #expect(keep["ProxyAutoConfigURLString"] as? String == "http://proxy.example.com/wpad.dat")
     }
 
     @Test func parsesNetworksetupAutoProxy() {

@@ -29,8 +29,9 @@ public final class TunnelProxy: @unchecked Sendable {
     public func start(preferredPort: UInt16) throws -> UInt16 {
         if isRunning { return port }
         var lastErr: Error?
-        for p in preferredPort..<(preferredPort &+ 10) where p > 1023 {
-            do { try listen(on: p); return p } catch { lastErr = error }
+        let first = max(Int(preferredPort), 1024)
+        for p in first..<min(first + 10, 65536) {
+            do { try listen(on: UInt16(p)); return UInt16(p) } catch { lastErr = error }
         }
         throw lastErr ?? NWError.posix(.EADDRINUSE)
     }
@@ -38,13 +39,16 @@ public final class TunnelProxy: @unchecked Sendable {
     private func listen(on p: UInt16) throws {
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: p)!)
-        params.allowLocalEndpointReuse = true
         let l = try NWListener(using: params)
         let sem = DispatchSemaphore(value: 0)
         var failure: Error?
         l.stateUpdateHandler = { [weak self] st in
             switch st {
             case .ready: sem.signal()
+            case .waiting(let e):
+                // Порт зайнятий тощо: не чекати — наступний порт.
+                failure = e
+                sem.signal()
             case .failed(let e):
                 failure = e
                 sem.signal()
@@ -148,13 +152,15 @@ public final class TunnelProxy: @unchecked Sendable {
             ra.sin_family = sa_family_t(AF_INET)
             ra.sin_port = in_port_t(53).bigEndian
             guard inet_pton(AF_INET, server, &ra.sin_addr) == 1 else { continue }
+            // connect(): ядро віддає сокету лише відповіді від цього сервера — підроблену відповідь
+            // з іншої адреси (перебір id) не прийме.
+            let connected = withUnsafePointer(to: &ra) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            } }
+            guard connected == 0 else { continue }
             let id = UInt16.random(in: 1...UInt16.max)
             guard let q = ProxyPlan.dnsQuery(name, id: id) else { return nil }
-            let sent = q.withUnsafeBytes { qb in
-                withUnsafePointer(to: &ra) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    sendto(fd, qb.baseAddress, qb.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                } }
-            }
+            let sent = q.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
             guard sent == q.count else { continue }
             var buf = [UInt8](repeating: 0, count: 1500)
             for _ in 0..<3 {
