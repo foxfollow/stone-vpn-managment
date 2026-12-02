@@ -37,7 +37,7 @@ import Testing
         let r = PFSteer.rules(iface: "utun8", address: "192.0.2.4", nets: ["198.51.100.0/24", "203.0.113.20/32"])
         #expect(r == """
         nat on utun8 inet from ! 192.0.2.4 to { 198.51.100.0/24, 203.0.113.20/32 } -> 192.0.2.4
-        pass out quick on ! utun8 route-to utun8 inet from any to { 198.51.100.0/24, 203.0.113.20/32 } no state
+        pass out quick route-to utun8 inet from any to { 198.51.100.0/24, 203.0.113.20/32 } no state
 
         """)
         #expect(PFSteer.anchor("utun8") == "com.apple/250.StoneVPNManager.utun8")

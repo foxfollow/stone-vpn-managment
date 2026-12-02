@@ -250,10 +250,13 @@ which SMAppService needs for the helper; test = `swift test` in the package).
   Cisco deletes such a route in the *same millisecond* it appears (`sudo route add` included), so the
   banner offers a choice instead: **"Prefer Defguard"** (`prefs.tunnelPriority`, per Defguard profileKey)
   → `PrivOp.steerSet` (helper protocol v9, `PFSteer` in StoneVPNShared): a pf anchor
-  `com.apple/250.StoneVPNManager.<utun>` with `route-to <utun>` + `nat … -> <tunnel IPv4>` for the missing
+  `com.apple/250.StoneVPNManager.<utun>` with `route-to <utun>` (any interface, `no state`) + `nat on <utun> … -> <tunnel IPv4>` for the missing
   nets (the source must be rewritten, or the WireGuard peer drops the packet — AllowedIPs). The route-to
   rule must be `no state`: with a state made on Cisco's utun, pf on the tunnel's utun matches that state
-  and skips nat (observed: nat `Packets: 0`, TCP `SYN_SENT:CLOSED`). Cisco's own anchor
+  and skips nat (observed: nat `Packets: 0`, TCP `SYN_SENT:CLOSED`). It must also *not* be limited to
+  `on ! <utun>`: the state nat creates on the utun takes the route-to of the rule that matched there;
+  without it every later packet finds that state on Cisco's utun, gets nat'ed there and leaves via Cisco
+  (observed: ping — first reply only; TCP — SYN-ACK arrives, the ACK is lost). Cisco's own anchor
   `cisco.anyconnect.vpn` comes *before* `com.apple/*` in /etc/pf.conf and passes port 53 on its utun
   with `quick`, so DNS never reaches our rule — tunnel DNS works only scoped: `dnsOverride(iface:)`
   sets `InterfaceName` for a Defguard/Cisco candidate (`scopedIface`), and `splitCarried` does not count

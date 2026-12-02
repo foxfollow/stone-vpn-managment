@@ -52,7 +52,11 @@ public enum PFSteer {
     }
 
     /// Текст правил для `pfctl -a <anchor> -f -`. Аргументи вже перевірені (validIface/validNets/validAddress).
-    /// `on ! <iface>`: пакет, уже перекинутий у тунель, повторно не перекидається.
+    /// Правило без `on <iface>` — діє й на самому utun тунелю. Так стан, який створює nat на utun,
+    /// отримує route-to цього правила. Інакше всі наступні пакети з'єднання знаходять стан уже на
+    /// інтерфейсі Cisco, nat застосовується там, а route-to — ні: вони йдуть у Cisco з адресою
+    /// тунелю (спостережено: ping — перша відповідь є, далі тиша; TCP — SYN-ACK приходить, ACK губиться).
+    /// На самому utun route-to у той самий інтерфейс просто відправляє пакет.
     /// `no state` обов'язковий: зі станом, створеним на інтерфейсі Cisco, pf на utun тунелю знаходить
     /// цей стан і пропускає пакет *без* nat — він іде з адресою Cisco, і сервер тунелю його мовчки
     /// відкидає (спостережено: `nat … Packets: 0`, TCP-стани `SYN_SENT:CLOSED`). Без стану nat на utun
@@ -64,7 +68,7 @@ public enum PFSteer {
         let set = "{ " + nets.joined(separator: ", ") + " }"
         return """
         nat on \(iface) inet from ! \(address) to \(set) -> \(address)
-        pass out quick on ! \(iface) route-to \(iface) inet from any to \(set) no state
+        pass out quick route-to \(iface) inet from any to \(set) no state
 
         """
     }
