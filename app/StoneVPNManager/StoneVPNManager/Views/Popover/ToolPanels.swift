@@ -327,7 +327,15 @@ struct RoutesPanel: View {
                     }
                 }
             }
-            if !model.prefs.routeDecisions.isEmpty || !model.prefs.allowedForeign.isEmpty {
+            if !n.steer.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Tunnel priority (firewall rule, around the routing table)").font(.system(size: 11.5, weight: .semibold))
+                    ForEach(n.steer.sorted(by: { $0.key < $1.key }), id: \.key) { s in
+                        Mono("\(s.value.nets.joined(separator: ", "))  → \(s.key) (\(s.value.address))", size: 11).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if !model.prefs.routeDecisions.isEmpty || !model.prefs.allowedForeign.isEmpty || !model.prefs.tunnelPriority.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Decisions").font(.system(size: 11.5, weight: .semibold))
                     ForEach(model.prefs.routeDecisions.sorted(by: { $0.key < $1.key }), id: \.key) { d in
@@ -341,6 +349,14 @@ struct RoutesPanel: View {
                             Spacer(minLength: 4)
                             Button { model.resetRouteDecision(d.key) } label: { Image(systemName: "arrow.uturn.backward.circle") }
                                 .buttonStyle(.borderless).help("Reset — ask again")
+                        }
+                    }
+                    ForEach(model.prefs.tunnelPriority, id: \.self) { key in
+                        HStack(spacing: 4) {
+                            Text("\(key.replacingOccurrences(of: ":", with: " · ")) has priority over Cisco").foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            Button { model.resetTunnelPriority(key) } label: { Image(systemName: "arrow.uturn.backward.circle") }
+                                .buttonStyle(.borderless).help("Give Back to Cisco")
                         }
                     }
                     ForEach(model.prefs.allowedForeign, id: \.self) { name in

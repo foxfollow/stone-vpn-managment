@@ -20,6 +20,10 @@ public enum PrivOp: Codable, Sendable, Equatable {
     case routeHostDelete(ip: String)
     /// Повернути маршрут NE-тунелю (Defguard), який стер інший VPN (Cisco «виправляє» таблицю) — v8.
     case routeNetAdd(net: String, prefix: Int, iface: String)
+    /// Пріоритет тунелю для його мереж правилом pf, повз таблицю маршрутів (див. PFSteer) — v9.
+    /// Адресу джерела helper бере з самого інтерфейсу, не із запиту.
+    case steerSet(iface: String, nets: [String])
+    case steerClear(iface: String)
     // DNS
     case dnsSet(service: String, servers: [String])   // bounce: empty → значення; [] = empty
     case dnsPurge(uuids: [String])
@@ -78,13 +82,15 @@ public enum HelperConst {
     public static let appBundleID = "com.foxfollow.stonevpnmanager"
     public static let helperExecutable = "StoneVPNManagerHelper"
     /// Підняти при зміні PrivOp — застосунок запропонує перевстановити helper.
-    public static let version = 8   // 5: WGConfGuard; 6: PrivRequest (мова відповідей); 7: доступ за uid; 8: routeNetAdd
+    public static let version = 9   // 5: WGConfGuard; 6: PrivRequest (мова відповідей); 7: доступ за uid; 8: routeNetAdd; 9: steer (pf)
     /// State-ключ основного DNS, який публікує helper (service id не має Setup-запису, як і Cisco).
     public static let dnsOverrideService = "com.foxfollow.stonevpnmanager.dns"
     public static var dnsOverrideKey: String { "State:/Network/Service/\(dnsOverrideService)/DNS" }
     /// Оригінальні MatchDomains витіснених записів: [State-ключ DNS: backup]. Поза Service/,
     /// щоб IPMonitor його не розбирав.
     public static let dnsDisplacedKey = "State:/Network/StoneVPNManager/DisplacedDNS"
+    /// Активні правила пріоритету тунелю (PFSteer): [utunN: {Address, Nets, Token}].
+    public static let steerKey = "State:/Network/StoneVPNManager/Steer"
 }
 
 @objc public protocol HelperXPC {

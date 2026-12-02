@@ -124,6 +124,26 @@
         }
       }
     },
+    "%@ has priority over Cisco" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ має пріоритет над Cisco"
+          }
+        }
+      }
+    },
+    "%@ has priority over Cisco for %@: a firewall rule sends this traffic into the tunnel, bypassing the routes Cisco deletes. Cisco keeps the rest of its networks." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ має пріоритет над Cisco для %2$@: правило файрвола спрямовує цей трафік у тунель повз маршрути, які стирає Cisco. Решта його мереж лишається за Cisco."
+          }
+        }
+      }
+    },
     "%@ is caught by the split rule %@ → %@, and it could not be lifted: that DNS only answers inside the tunnel, so the VPN can't find its own server." : {
       "localizations" : {
         "uk" : {
@@ -154,12 +174,12 @@
         }
       }
     },
-    "%@ lost its routes (%@) — the session shows “connected”, but its traffic and DNS go nowhere." : {
+    "%@ lost its routes (%@) — the session shows “connected”, but its traffic goes nowhere." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ втратив маршрути (%2$@) — сесія «підключена», але її трафік і DNS ідуть у нікуди."
+            "value" : "%1$@ втратив маршрути (%2$@) — сесія «підключена», але її трафік іде в нікуди."
           }
         }
       }
@@ -180,6 +200,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ без інтернету"
+          }
+        }
+      }
+    },
+    "%@ now has priority over Cisco for %@." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ тепер має пріоритет над Cisco для %2$@."
           }
         }
       }
@@ -1150,12 +1180,12 @@
         }
       }
     },
-    "Cisco removed the routes of %@ (%@): its split tunnel claims these networks, so this tunnel's traffic and DNS go nowhere. The two can't work at the same time — disconnect Cisco and the routes come back." : {
+    "Cisco removed the routes of %@ (%@): its split tunnel claims these networks and deletes any other route into them, so this traffic goes into Cisco. Give %@ priority for these networks (a firewall rule; Cisco keeps the rest), or disconnect Cisco." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cisco стер маршрути %1$@ (%2$@): його split-тунель вважає ці мережі своїми, тож трафік і DNS цього тунелю йдуть у нікуди. Разом вони не працюватимуть — відключи Cisco, і маршрути повернуться."
+            "value" : "Cisco стер маршрути %1$@ (%2$@): його split-тунель вважає ці мережі своїми й видаляє будь-який інший маршрут у них, тож цей трафік іде в Cisco. Дай %3$@ пріоритет для цих мереж (правило файрвола; решта лишається за Cisco) або відключи Cisco."
           }
         }
       }
@@ -2010,6 +2040,16 @@
         }
       }
     },
+    "Give Back to Cisco" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Віддати Cisco"
+          }
+        }
+      }
+    },
     "Group" : {
       "localizations" : {
         "uk" : {
@@ -2790,6 +2830,16 @@
         }
       }
     },
+    "Prefer Defguard" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пріоритет Defguard"
+          }
+        }
+      }
+    },
     "Primary" : {
       "localizations" : {
         "uk" : {
@@ -3326,6 +3376,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Повернення DNS після VPN, doctor і split DNS."
+          }
+        }
+      }
+    },
+    "Retry Priority" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повторити пріоритет"
           }
         }
       }
@@ -4261,6 +4321,16 @@
         }
       }
     },
+    "Tunnel priority (firewall rule, around the routing table)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пріоритет тунелю (правило файрвола, повз таблицю маршрутів)"
+          }
+        }
+      }
+    },
     "Tunnel routes removed" : {
       "localizations" : {
         "uk" : {
@@ -4867,6 +4937,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "кожну хвилину"
+          }
+        }
+      }
+    },
+    "give a VPN tunnel priority for its networks" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "дати VPN-тунелю пріоритет у його мережах"
           }
         }
       }

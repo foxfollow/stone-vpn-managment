@@ -52,6 +52,7 @@ public final class SystemStore: @unchecked Sendable {
         }
         n.displacedDNS = (value(HelperConst.dnsDisplacedKey)?.keys).map { Array($0) }?
             .compactMap { Parse.firstMatch("^State:/Network/Service/(.*)/DNS$", $0) }.sorted() ?? []
+        n.steer = PFSteer.states(value(HelperConst.steerKey))
         return n
     }
 

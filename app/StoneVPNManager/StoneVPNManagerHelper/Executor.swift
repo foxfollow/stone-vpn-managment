@@ -124,6 +124,18 @@ enum Executor {
             guard inet_pton(AF_INET, net, &a4) == 1, (8...32).contains(prefix) else { return .fail(L("invalid network: \(net)/\(String(prefix))")) }
             guard isTunnelIface(iface) else { return .fail(L("not a live tunnel interface: \(iface)")) }
             return run("/sbin/route", ["-q", "-n", "add", "-net", "\(net)/\(prefix)", "-interface", iface])
+        case .steerSet(let iface, let nets):
+            // Лише живий тунель і лише його власна IPv4 як джерело (не з запиту): правило може тільки
+            // віддати мережі тунелю цьому тунелю, а не перехопити чужий трафік у довільний інтерфейс.
+            guard PFSteer.validIface(iface), isTunnelIface(iface), let addr = ifaceIPv4(iface) else {
+                return .fail(L("not a live tunnel interface: \(iface)"))
+            }
+            guard let set = PFSteer.validNets(nets) else { return .fail(L("invalid network: \(nets.joined(separator: " "))")) }
+            return steerSet(iface: iface, address: addr, nets: set)
+        case .steerClear(let iface):
+            // Інтерфейсу вже може не бути (тунель упав) — перевіряється лише формат.
+            guard PFSteer.validIface(iface) else { return .fail(L("not a live tunnel interface: \(iface)")) }
+            return steerClear(iface: iface)
 
         // ── DNS ──────────────────────────────────────────────────────────────
         case .dnsSet(let svc, let servers):
@@ -215,6 +227,73 @@ enum Executor {
             if processAlive(pid) { kill(pid, SIGKILL) }
             return PrivResult(ok: true, output: L("PID \(String(pid)) stopped"))
         }
+    }
+
+    // ── Пріоритет тунелю через pf (PFSteer) ──────────────────────────────────
+    static func steerStore() -> SCDynamicStore? { SCDynamicStoreCreate(nil, "StoneVPNHelper" as CFString, nil, nil) }
+
+    static func steerStates(_ store: SCDynamicStore) -> [String: PFSteer.State] {
+        PFSteer.states(SCDynamicStoreCopyValue(store, HelperConst.steerKey as CFString) as? [String: Any])
+    }
+
+    static func saveSteer(_ store: SCDynamicStore, _ states: [String: PFSteer.State]) {
+        if states.isEmpty {
+            SCDynamicStoreRemoveValue(store, HelperConst.steerKey as CFString)
+        } else {
+            SCDynamicStoreSetValue(store, HelperConst.steerKey as CFString, states.mapValues(\.dict) as CFDictionary)
+        }
+    }
+
+    static func steerSet(iface: String, address: String, nets: [String]) -> PrivResult {
+        let pfctl = "/sbin/pfctl"
+        // Без `nat-anchor/anchor "com.apple/*"` у головному наборі (його вантажить launchd з /etc/pf.conf)
+        // наш якір ніхто б не викликав — краще чесна помилка, ніж «правило є, а трафік — ні».
+        guard PFSteer.mainRulesetLoadsAnchors(nat: run(pfctl, ["-s", "nat"]).output, rules: run(pfctl, ["-s", "rules"]).output) else {
+            return .fail(L("pf does not load the com.apple anchors (/etc/pf.conf was changed?) — the rule would have no effect"))
+        }
+        let anchor = PFSteer.anchor(iface)
+        let load = run(pfctl, ["-a", anchor, "-f", "-"], stdin: PFSteer.rules(iface: iface, address: address, nets: nets))
+        guard load.ok else { return .fail(L("pf rejected the rule: \(load.output)")) }
+        guard let store = steerStore() else { return .fail(L("SCDynamicStore unavailable")) }
+        var states = steerStates(store)
+        // Один токен на якір: повторний steerSet (інші мережі) лише перезавантажує правила.
+        var token = states[iface]?.token
+        if token == nil { token = PFSteer.token(fromEnableOutput: run(pfctl, ["-E"]).output) }
+        guard token != nil else {
+            _ = run(pfctl, ["-a", anchor, "-F", "all"])
+            return .fail(L("could not enable pf"))
+        }
+        states[iface] = PFSteer.State(address: address, nets: nets, token: token)
+        saveSteer(store, states)
+        return PrivResult(ok: true, output: L("\(iface) has priority for \(nets.joined(separator: ", "))"))
+    }
+
+    static func steerClear(iface: String) -> PrivResult {
+        let pfctl = "/sbin/pfctl"
+        _ = run(pfctl, ["-a", PFSteer.anchor(iface), "-F", "all"])
+        guard let store = steerStore() else { return .fail(L("SCDynamicStore unavailable")) }
+        var states = steerStates(store)
+        if let t = states[iface]?.token { _ = run(pfctl, ["-X", t]) }
+        states[iface] = nil
+        saveSteer(store, states)
+        return PrivResult(ok: true, output: L("\(iface): priority rule removed"))
+    }
+
+    /// Перша IPv4 інтерфейсу.
+    static func ifaceIPv4(_ s: String) -> String? {
+        var ifap: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifap) == 0, let first = ifap else { return nil }
+        defer { freeifaddrs(ifap) }
+        var p: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = p {
+            if String(cString: cur.pointee.ifa_name) == s, let sa = cur.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                var a = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                if inet_ntop(AF_INET, &a, &buf, socklen_t(INET_ADDRSTRLEN)) != nil { return String(cString: buf) }
+            }
+            p = cur.pointee.ifa_next
+        }
+        return nil
     }
 
     /// /var/run/stonevpn (root 0700) — копії профілів, які читає openvpn (там ключі: лише root).

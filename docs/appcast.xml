@@ -5,6 +5,11 @@
     <link>https://foxfollow.github.io/stone-vpn-managment/</link>
     <description>Most recent changes with links to updates.</description>
     <language>en</language>
+    <new>
+      <li>Choose who wins when Cisco Secure Client deletes a Defguard tunnel's routes: “Prefer Defguard” sends that tunnel's networks into it with a firewall (pf) rule that bypasses the routing table, so Cisco has nothing to delete and keeps the rest of its networks; “Disconnect Cisco” stays as the other choice</li>
+      <li>DNS of a Defguard / Cisco tunnel is now probed through its own tunnel, the way macOS queries it, so it is no longer shown as “not responding” while it works</li>
+      <li>Helper protocol 9 — after updating, the app asks to reinstall the helper</li>
+    </new>
 
     <item>
         <title>Version 1.0.0</title>

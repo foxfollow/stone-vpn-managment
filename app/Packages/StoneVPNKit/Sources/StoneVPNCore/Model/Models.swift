@@ -1,4 +1,5 @@
 import Foundation
+import StoneVPNShared
 
 public enum Backend: String, CaseIterable, Codable, Identifiable, Sendable {
     case wireguard, openvpn, defguard, cisco
@@ -146,6 +147,8 @@ public struct NetworkInfo: Sendable, Equatable {
     public var defaultRouteIface: String?
     public var defaultRouteGateway: String?
     public var splitDefault: [String] = []  // 0/1 + 128.0/1 → utunN
+    /// Активні правила пріоритету тунелю (PFSteer, helper): utunN → адреса джерела + мережі.
+    public var steer: [String: PFSteer.State] = [:]
     public var primaryIsTunnel: Bool { primaryIface.map(Parse.isTunnelIface) ?? false }
 }
 

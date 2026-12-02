@@ -247,6 +247,21 @@ which SMAppService needs for the helper; test = `swift test` in the package).
   helper). The DNS-problem banner is suppressed meanwhile (Fix DNS would not help). CLI: `status`
   prints "маршрути стерто", `route restore` re-adds them. Under `pipefail` never pipe into `grep -q`
   for membership — its early exit (SIGPIPE) makes the pipeline fail.
+  Cisco deletes such a route in the *same millisecond* it appears (`sudo route add` included), so the
+  banner offers a choice instead: **"Prefer Defguard"** (`prefs.tunnelPriority`, per Defguard profileKey)
+  → `PrivOp.steerSet` (helper protocol v9, `PFSteer` in StoneVPNShared): a pf anchor
+  `com.apple/250.StoneVPNManager.<utun>` with `route-to <utun>` + `nat … -> <tunnel IPv4>` for the missing
+  nets (the source must be rewritten, or the WireGuard peer drops the packet — AllowedIPs). pf acts after
+  the route lookup, so the table stays as Cisco wants it. `/etc/pf.conf` is untouched (it already loads
+  `com.apple/*`; `steerSet` refuses if it doesn't); pf is enabled by a token (`pfctl -E`, released with
+  `-X`). The helper takes the source address from the interface itself, never from the request; nets
+  /8–/32, ≤ 64. State (address, nets, token) → SCDynamicStore `HelperConst.steerKey` (app reads it
+  sudo-free, `NetworkInfo.steer`); pf and the store both die on reboot. Rules are dropped when Cisco or
+  that Defguard session disconnects (`disconnect`, password allowed) or in the background via
+  `quietActions` (no longer wanted / utun changed). "Give Back to Cisco" / Routes → Decisions resets it.
+  **Defguard DNS is not dead here**: its resolver has `if_index` = its utun, mDNSResponder sends scoped
+  queries, and scoped routing by source address reaches it — so `dnsProbeSources` probes NE tunnels'
+  DNS with `dig -b <tunnel IP>` (except our own catch-all override, which follows the table).
 - **ClearVPN in IKEv2 mode is `ipsec0`, not a utun** (personal VPN, no Setup service — only a UUID
   State service, so it is labelled via the running app: `StatusReader.foreignVPNApp`). Everything that
   meant "tunnel interface" goes through `Parse.isTunnelIface` (utun|ipsec). It owns a real `default`
