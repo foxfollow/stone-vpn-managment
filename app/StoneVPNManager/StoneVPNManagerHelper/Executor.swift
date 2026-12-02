@@ -173,10 +173,12 @@ enum Executor {
             }
             _ = execute(.dnsFlush, waitAuthCleanup: false, caller: caller)
             return PrivResult(ok: true, output: "*.\(domain) → \(servers.joined(separator: " "))")
-        case .dnsOverride(let servers):
+        case .dnsOverride(let servers, let iface):
             guard !servers.isEmpty, servers.allSatisfy(isIP) else { return .fail(L("invalid DNS: \(servers.joined(separator: " "))")) }
+            if let iface { guard PFSteer.validIface(iface), isTunnelIface(iface) else { return .fail(L("not a live tunnel interface: \(iface)")) } }
             guard let store = SCDynamicStoreCreate(nil, "StoneVPNHelper" as CFString, nil, nil) else { return .fail(L("SCDynamicStore unavailable")) }
-            let dict: [String: Any] = ["ServerAddresses": servers, "SupplementalMatchDomains": [""], "SearchOrder": 0]
+            var dict: [String: Any] = ["ServerAddresses": servers, "SupplementalMatchDomains": [""], "SearchOrder": 0]
+            if let iface { dict["InterfaceName"] = iface }
             // SetValue (не Temporary): запис живе й після виходу одноразового процесу (osascript-режим).
             guard SCDynamicStoreSetValue(store, HelperConst.dnsOverrideKey as CFString, dict as CFDictionary) else {
                 return .fail(L("could not write the primary DNS"))

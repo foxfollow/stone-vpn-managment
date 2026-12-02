@@ -522,8 +522,9 @@ public final class Actions: @unchecked Sendable {
         _ = try await priv(.batch(ops))
     }
 
-    public func setPrimaryDNS(_ servers: [String]?) async throws {
-        _ = try await priv(servers.map { .dnsOverride(servers: $0) } ?? .dnsOverrideClear)
+    /// `iface`: utun NE-тунелю, чий це DNS — резолвер прив'язується до нього (scoped).
+    public func setPrimaryDNS(_ servers: [String]?, iface: String? = nil) async throws {
+        _ = try await priv(servers.map { .dnsOverride(servers: $0, iface: iface) } ?? .dnsOverrideClear)
     }
     public func splitRemove(_ domain: String) async throws { _ = try await priv(.resolverRemove(domain: domain)) }
 

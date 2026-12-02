@@ -275,9 +275,12 @@ final class AppModel {
 
     /// Резолвери NE-тунелів (Defguard, Cisco) mDNSResponder питає scoped на їхній utun, тож вони
     /// працюють і тоді, коли таблиця маршрутів веде їхню адресу в інший VPN. Перевіряємо так само —
-    /// з адреси тунелю. Наш основний DNS (catch-all без інтерфейсу) іде за таблицею — без прив'язки.
+    /// з адреси тунелю. Наш основний DNS без прив'язки до інтерфейсу іде за таблицею — без `-b`.
     func dnsProbeSources(_ net: NetworkInfo? = nil) -> [String: String] {
-        let override = Set((net ?? snap.network).dnsOverride ?? [])
+        // Основний DNS на DNS NE-тунелю ставиться scoped (scopedIface) — тоді й перевірка з адреси тунелю.
+        let ov = (net ?? snap.network).dnsOverride ?? []
+        let ovScoped = dnsCandidates.first { $0.servers == ov }.flatMap(scopedIface) != nil
+        let override = ovScoped ? [] : Set(ov)
         var out: [String: String] = [:]
         for s in snap.sessions where s.state == .up && (s.backend == .defguard || s.backend == .cisco) {
             guard let a = s.address, !a.isEmpty, !a.contains(":") else { continue }
@@ -1406,6 +1409,14 @@ final class AppModel {
         return dnsCandidates.first { $0.servers == ov }?.id ?? "custom"
     }
 
+    /// DNS NE-тунелю (Defguard, Cisco) — прив'язати основний резолвер до його utun: так його питає
+    /// і сам клієнт VPN, і лише так він живий, коли таблиця маршрутів веде його адресу в інший VPN.
+    /// WireGuard (wg-quick) не ставить scoped default на utun, тож його DNS лишається за таблицею.
+    func scopedIface(_ c: DNSCandidate) -> String? {
+        guard c.kind == .tunnel, c.id.hasPrefix("\(Backend.defguard.rawValue):") || c.id.hasPrefix("\(Backend.cisco.rawValue):") else { return nil }
+        return c.iface
+    }
+
     func setPrimaryDNS(_ c: DNSCandidate?) {
         prefs.primaryDNSChoice = c?.id
         dnsFailover = nil          // ручний вибір важливіший за автоматичний failover
@@ -1413,7 +1424,7 @@ final class AppModel {
         reassertTimes = []
         reassertNotified = false
         runAction(String(localized: "Primary DNS")) {
-            try await self.actions.setPrimaryDNS(c?.servers)
+            try await self.actions.setPrimaryDNS(c?.servers, iface: c.flatMap(self.scopedIface))
             try? await Task.sleep(for: .milliseconds(700))
             await self.refresh()
             await self.probeDNS()
@@ -1457,7 +1468,7 @@ final class AppModel {
             return
         }
         reassertTimes.append(now)
-        try? await actions.setPrimaryDNS(ov)
+        try? await actions.setPrimaryDNS(ov, iface: dnsCandidates.first { $0.servers == ov }.flatMap(scopedIface))
         scheduleRefresh()
     }
 

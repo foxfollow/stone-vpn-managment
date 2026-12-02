@@ -53,11 +53,18 @@ public enum PFSteer {
 
     /// Текст правил для `pfctl -a <anchor> -f -`. Аргументи вже перевірені (validIface/validNets/validAddress).
     /// `on ! <iface>`: пакет, уже перекинутий у тунель, повторно не перекидається.
+    /// `no state` обов'язковий: зі станом, створеним на інтерфейсі Cisco, pf на utun тунелю знаходить
+    /// цей стан і пропускає пакет *без* nat — він іде з адресою Cisco, і сервер тунелю його мовчки
+    /// відкидає (спостережено: `nat … Packets: 0`, TCP-стани `SYN_SENT:CLOSED`). Без стану nat на utun
+    /// створює свій, і відповіді повертаються за ним.
+    /// DNS (UDP/TCP 53) сюди не доходить узагалі: якір Cisco стоїть у /etc/pf.conf раніше за
+    /// com.apple/* і пропускає порт 53 на своєму utun правилом `quick`. DNS тунелю працює лише scoped
+    /// (резолвер з InterfaceName — див. `PrivOp.dnsOverride(iface:)`).
     public static func rules(iface: String, address: String, nets: [String]) -> String {
         let set = "{ " + nets.joined(separator: ", ") + " }"
         return """
         nat on \(iface) inet from ! \(address) to \(set) -> \(address)
-        pass out quick on ! \(iface) route-to \(iface) inet from any to \(set) keep state
+        pass out quick on ! \(iface) route-to \(iface) inet from any to \(set) no state
 
         """
     }

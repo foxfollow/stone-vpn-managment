@@ -32,7 +32,10 @@ public enum PrivOp: Codable, Sendable, Equatable {
     case resolverRemove(domain: String)
     /// Основний DNS: власний catch-all Supplemental-резолвер + "" прибирається з чужих
     /// catch-all записів (див. CatchAllDNS), оригінали — у dnsDisplacedKey. Clear повертає все.
-    case dnsOverride(servers: [String])
+    /// `iface` (v9): прив'язати резолвер до utun NE-тунелю (InterfaceName → if_index), як свій запис
+    /// робить сам Defguard: mDNSResponder тоді питає його scoped, повз таблицю маршрутів — інакше DNS
+    /// тунелю, чиї маршрути стер Cisco, з основного DNS мертвий.
+    case dnsOverride(servers: [String], iface: String? = nil)
     case dnsOverrideClear
     // Мережа / процеси
     case orderServices(names: [String])
