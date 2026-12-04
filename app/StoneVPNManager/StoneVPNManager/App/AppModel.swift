@@ -162,6 +162,11 @@ final class AppModel {
     @ObservationIgnored var neCiscoConfirmed: Set<String> = []
     @ObservationIgnored var neCiscoLookups: Set<String> = []
     @ObservationIgnored var neRouteSince: [String: Date] = [:]
+    @ObservationIgnored var pacTried: Date = .distantPast
+    @ObservationIgnored let tunnelProxy = TunnelProxy()
+    /// Локальний проксі пріоритету тунелю: адреса для терміналу й PAC, коли працює.
+    var proxyPort: UInt16?
+    var proxyRoutes: [ProxyRoute] = []
     /// Сторонні VPN (Session.id), чий банер закрито хрестиком — до перезапуску.
     var foreignDismissed: Set<String> = []
     @ObservationIgnored var lastRouteCheck = Date.distantPast
@@ -204,6 +209,9 @@ final class AppModel {
         NotificationHandler.shared.install()
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         helper.onUnreachable = { Task { @MainActor in await AppModel.shared.helperDidNotRespond() } }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppModel.shared.releaseProxyOnQuit() }
+        }
         Task { await ensureHelperCurrent() }
         Task { await refresh(forceSlow: true) }
         Task {
@@ -272,11 +280,27 @@ final class AppModel {
         if pendingRefresh { pendingRefresh = false; await refresh() }
     }
 
+    /// Резолвери NE-тунелів (Defguard, Cisco) mDNSResponder питає scoped на їхній utun, тож вони
+    /// працюють і тоді, коли таблиця маршрутів веде їхню адресу в інший VPN. Перевіряємо так само —
+    /// з адреси тунелю. Наш основний DNS без прив'язки до інтерфейсу іде за таблицею — без `-b`.
+    func dnsProbeSources(_ net: NetworkInfo? = nil) -> [String: String] {
+        // Основний DNS, прив'язаний до utun (InterfaceName у записі), — scoped, тож і перевірка з адреси
+        // тунелю; без прив'язки він іде за таблицею — тоді без `-b`, інакше мертвий виглядав би живим.
+        let n = net ?? snap.network
+        let override = n.dnsOverrideIface != nil ? [] : Set(n.dnsOverride ?? [])
+        var out: [String: String] = [:]
+        for s in snap.sessions where s.state == .up && (s.backend == .defguard || s.backend == .cisco) {
+            guard let a = s.address, Parse.ipv4(a) != nil else { continue }
+            for d in s.dnsServers where !override.contains(d) && Parse.ipv4(d) != nil { out[d] = a }
+        }
+        return out
+    }
+
     func probeDNS() async {
         let servers = snap.network.dnsServers
         guard !servers.isEmpty else { dnsHealthy = nil; dnsProbes = [:]; return }
         let wasHealthy = dnsHealthy
-        dnsProbes = await actions.probeAll(servers)
+        dnsProbes = await actions.probeAll(servers, sources: dnsProbeSources())
         dnsHealthy = dnsProbes.values.contains(true)
         if wasHealthy == true, dnsHealthy == false, prefs.notifyDNS, !prefs.autoDNSFix, guardTask == nil, busy.isEmpty, dgStale.isEmpty {
             notify(String(localized: "DNS is not responding"), String(localized: "Resolver \(servers.joined(separator: ", ")) is silent. Open StoneVPN → DNS → Fix."))
@@ -318,7 +342,7 @@ final class AppModel {
         if let f = primaryForeign, !isQuietForeign(f) { return .foreign }
         // Під час підключення/повернення DNS мертвий резолвер — очікуваний проміжний стан.
         if !busy.isEmpty || dnsGuardActive { return .busy }
-        if !dgStale.isEmpty || !neRouteIssues.isEmpty { return .problem }
+        if !dgStale.isEmpty || !neRouteProblems.isEmpty { return .problem }
         if snap.erroredCount > 0 || dnsHealthy == false || primaryOnline == false { return .problem }
         if !routeIssues.isEmpty { return .question }
         if snap.connectingCount > 0 { return .busy }
@@ -330,7 +354,7 @@ final class AppModel {
         if tone == .foreign { return String(localized: "A foreign VPN owns the network") }
         if dnsGuardActive, busy.isEmpty { return String(localized: "Restoring DNS after VPN…") }
         if let n = dgStale.sorted().first, busy.isEmpty { return String(localized: "Defguard “\(n)”: session expired") }
-        if let i = neRouteIssues.first, busy.isEmpty { return String(localized: "\(i.label): routes removed") }
+        if let i = neRouteProblems.first, busy.isEmpty { return String(localized: "\(i.label): routes removed") }
         if dnsHealthy == false, busy.isEmpty { return String(localized: "DNS problem") }
         if primaryOnline == false { return String(localized: "No internet") }
         if let i = routeIssues.first, busy.isEmpty { return String(localized: "Route in question: \(i.label)") }
@@ -893,6 +917,16 @@ final class AppModel {
             case .cisco:
                 try await actions.ciscoDisconnect()
             }
+            // Пріоритет тунелю (проксі + системний PAC) потрібен лише поки живі обидва: Cisco і Defguard.
+            // Без helper фонова перевірка PAC не прибере, тож тут — з паролем, як і саме відключення.
+            // Інший тунель Defguard, що теж має пріоритет, лишається — PAC йому ще потрібен (оновить reconcile).
+            let lastUser = p.backend == .cisco || (p.backend == .defguard && proxyRoutes.allSatisfy { $0.name == p.key })
+            if lastUser, ProxyPAC.isOurs(snap.network.pacURL) || snap.network.proxyDisplaced {
+                tunnelProxy.stop()
+                proxyPort = nil
+                proxyRoutes = []
+                try? await actions.setPAC(nil)
+            }
             // DNS після down: Defguard/Cisco відновлюють свій самі → лише flush.
             if p.backend.restoresOwnDNS {
                 if helper.isEnabled { try? await actions.dnsFlush() }
@@ -953,7 +987,10 @@ final class AppModel {
                 if await reasserts(s.name).count >= 2 { stale.insert(s.name) }
                 continue
             }
-            if await actions.probeAll(s.dnsServers).values.contains(true) { continue }
+            // Лише IPv4-сервери отримують IPv4-джерело: `dig -b 10.x @fd00::53` просто впав би.
+            let src = s.address.flatMap { Parse.ipv4($0) != nil ? $0 : nil }
+            let bound = src.map { a in Dictionary(s.dnsServers.filter { Parse.ipv4($0) != nil }.map { ($0, a) }, uniquingKeysWith: { x, _ in x }) } ?? [:]
+            if await actions.probeAll(s.dnsServers, sources: bound).values.contains(true) { continue }
             if primaryOnline == false { continue }          // немає інтернету — сесія не винна
             if dgStale.contains(s.name) { stale.insert(s.name); continue }
             let ev = await reasserts(s.name)
@@ -984,12 +1021,14 @@ final class AppModel {
             }
             return
         }
-        var servers = (dnsCandidates.first { $0.id == prefs.primaryDNSChoice } ?? dnsCandidates.first { $0.kind != .fixed })?.servers ?? []
+        let pick = dnsCandidates.first { $0.id == prefs.primaryDNSChoice } ?? dnsCandidates.first { $0.kind != .fixed }
+        var servers = pick?.servers ?? []
         if servers.isEmpty, let u = n.primaryUUID, !n.primaryIsTunnel { servers = reader.store.serviceDNS(u).filter { !dead.contains($0) } }
         if servers.isEmpty { servers = config.restoreServers }
         if servers.isEmpty { servers = ["1.1.1.1"] }
         if dnsFailover == nil { failoverPrev = n.dnsOverride }
-        do { try await actions.setPrimaryDNS(servers) } catch { toast = "DNS failover: \(error.localizedDescription)"; return }
+        let iface = pick.flatMap { $0.servers == servers ? scopedIface($0) : nil }
+        do { try await actions.setPrimaryDNS(servers, iface: iface) } catch { toast = "DNS failover: \(error.localizedDescription)"; return }
         dnsFailover = servers
         try? await actions.dnsFlush()
         toast = String(localized: "DNS temporarily on \(servers.joined(separator: " ")) — the resolver of the expired Defguard session is silent")
@@ -1001,7 +1040,8 @@ final class AppModel {
         guard let f = dnsFailover, busy.isEmpty else { return }
         if snap.network.dnsOverride == f {
             let prev = failoverPrev.flatMap { pv in dnsCandidates.contains { $0.servers == pv } ? pv : nil }
-            do { try await actions.setPrimaryDNS(prev) } catch { return }
+            let iface = prev.flatMap { pv in dnsCandidates.first { $0.servers == pv }.flatMap(scopedIface) }
+            do { try await actions.setPrimaryDNS(prev, iface: iface) } catch { return }
             try? await actions.dnsFlush()
             scheduleRefresh()
         }
@@ -1025,7 +1065,7 @@ final class AppModel {
             return
         }
         let net = reader.store.network()
-        let probes = await actions.probeAll(net.dnsServers)
+        let probes = await actions.probeAll(net.dnsServers, sources: dnsProbeSources(net))
         dnsProbes = probes
         let alive = probes.values.contains(true)
         let resolvers = net.dnsServers.isEmpty ? String(localized: "(empty)")
@@ -1110,7 +1150,7 @@ final class AppModel {
         // Чесна перевірка: правильна конфігурація ще не означає робочий DNS.
         try? await Task.sleep(for: .seconds(1))
         let after = reader.store.network()
-        dnsProbes = await actions.probeAll(after.dnsServers)
+        dnsProbes = await actions.probeAll(after.dnsServers, sources: dnsProbeSources(after))
         dnsHealthy = dnsProbes.values.contains(true)
         if dnsHealthy == true {
             doctorLog.append(String(localized: "Done — DNS responds."))
@@ -1257,7 +1297,7 @@ final class AppModel {
                 try? await Task.sleep(for: .seconds(1))
             }
             let net = reader.store.network()
-            dnsProbes = await actions.probeAll(net.dnsServers)
+            dnsProbes = await actions.probeAll(net.dnsServers, sources: dnsProbeSources(net))
             dnsHealthy = net.dnsServers.isEmpty ? nil : dnsProbes.values.contains(true)
             if dnsHealthy == false {
                 deadTicks += 1
@@ -1291,7 +1331,7 @@ final class AppModel {
         // Cisco/Defguard/OpenVPN, що вже тримають DNS, — не наша справа: лише коли тунелів немає.
         guard noTunnels else { return }
         let net = reader.store.network()
-        let probes = await actions.probeAll(net.dnsServers)
+        let probes = await actions.probeAll(net.dnsServers, sources: dnsProbeSources(net))
         dnsProbes = probes
         guard !net.dnsServers.isEmpty, !probes.values.contains(true) else { dnsHealthy = net.dnsServers.isEmpty ? nil : true; return }
         busy[p.key] = String(localized: "repairing DNS before connecting…")
@@ -1387,6 +1427,14 @@ final class AppModel {
         return dnsCandidates.first { $0.servers == ov }?.id ?? "custom"
     }
 
+    /// DNS NE-тунелю (Defguard, Cisco) — прив'язати основний резолвер до його utun: так його питає
+    /// і сам клієнт VPN, і лише так він живий, коли таблиця маршрутів веде його адресу в інший VPN.
+    /// WireGuard (wg-quick) не ставить scoped default на utun, тож його DNS лишається за таблицею.
+    func scopedIface(_ c: DNSCandidate) -> String? {
+        guard c.kind == .tunnel, c.id.hasPrefix("\(Backend.defguard.rawValue):") || c.id.hasPrefix("\(Backend.cisco.rawValue):") else { return nil }
+        return c.iface
+    }
+
     func setPrimaryDNS(_ c: DNSCandidate?) {
         prefs.primaryDNSChoice = c?.id
         dnsFailover = nil          // ручний вибір важливіший за автоматичний failover
@@ -1394,7 +1442,7 @@ final class AppModel {
         reassertTimes = []
         reassertNotified = false
         runAction(String(localized: "Primary DNS")) {
-            try await self.actions.setPrimaryDNS(c?.servers)
+            try await self.actions.setPrimaryDNS(c?.servers, iface: c.flatMap(self.scopedIface))
             try? await Task.sleep(for: .milliseconds(700))
             await self.refresh()
             await self.probeDNS()
@@ -1438,7 +1486,7 @@ final class AppModel {
             return
         }
         reassertTimes.append(now)
-        try? await actions.setPrimaryDNS(ov)
+        try? await actions.setPrimaryDNS(ov, iface: dnsCandidates.first { $0.servers == ov }.flatMap(scopedIface))
         scheduleRefresh()
     }
 

@@ -52,6 +52,12 @@ public final class SystemStore: @unchecked Sendable {
         }
         n.displacedDNS = (value(HelperConst.dnsDisplacedKey)?.keys).map { Array($0) }?
             .compactMap { Parse.firstMatch("^State:/Network/Service/(.*)/DNS$", $0) }.sorted() ?? []
+        if let g = value("State:/Network/Global/Proxies") {
+            if (g["ProxyAutoConfigEnable"] as? Int) == 1 { n.pacURL = g["ProxyAutoConfigURLString"] as? String }
+            n.foreignProxy = ProxyPAC.isForeign(g)
+        }
+        n.dnsOverrideIface = value(HelperConst.dnsOverrideKey)?["InterfaceName"] as? String
+        n.proxyDisplaced = value(HelperConst.proxyDisplacedKey) != nil
         return n
     }
 

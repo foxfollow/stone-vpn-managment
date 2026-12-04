@@ -59,6 +59,13 @@ final class Prefs {
     /// Сервер нашого VPN іде через повний тунель чужого: рішення за RouteIssue.decisionKey —
     /// "keep" (погоджено, не питати) | "direct" (завжди -host маршрут через LAN-шлюз).
     var routeDecisions: [String: String] { didSet { d.set(routeDecisions, forKey: "routeDecisions") } }
+    /// Defguard-локації (profileKey), яким віддано пріоритет над Cisco в їхніх мережах (локальний
+    /// проксі з адреси тунелю + системний PAC, TunnelProxy): Cisco стирає їхні маршрути.
+    var tunnelPriority: [String] { didSet { d.set(tunnelPriority, forKey: "tunnelPriority") } }
+    /// Додаткові домени тунелю для проксі (profileKey → домени); решта береться зі split-правил на його DNS.
+    var tunnelDomains: [String: [String]] { didSet { d.set(tunnelDomains, forKey: "tunnelDomains") } }
+    /// Бажаний порт локального проксі (зайнятий → наступні дев'ять).
+    var proxyPort: Int { didSet { d.set(proxyPort, forKey: "proxyPort") } }
     /// -host маршрути, які поставили ми: IP → "шлюз|decisionKey" (щоб прибрати мертві й при скиданні).
     var directRoutes: [String: String] { didSet { d.set(directRoutes, forKey: "directRoutes") } }
     /// Сторонні VPN (за назвою), які дозволено тримати мережу поряд з нашими: без фіолетового
@@ -121,6 +128,9 @@ final class Prefs {
         primaryDNSChoice = d.string(forKey: "primaryDNSChoice")
         customDNS = d.stringArray(forKey: "customDNS") ?? []
         routeDecisions = d.dictionary(forKey: "routeDecisions") as? [String: String] ?? [:]
+        tunnelPriority = d.stringArray(forKey: "tunnelPriority") ?? []
+        tunnelDomains = d.dictionary(forKey: "tunnelDomains") as? [String: [String]] ?? [:]
+        proxyPort = d.object(forKey: "proxyPort") as? Int ?? 47080
         directRoutes = d.dictionary(forKey: "directRoutes") as? [String: String] ?? [:]
         allowedForeign = d.stringArray(forKey: "allowedForeign") ?? []
         networkNames = d.dictionary(forKey: "networkNames") as? [String: String] ?? [:]

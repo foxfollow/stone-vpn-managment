@@ -124,6 +124,36 @@
         }
       }
     },
+    "%@ has priority over Cisco" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ має пріоритет над Cisco"
+          }
+        }
+      }
+    },
+    "%@ has priority over Cisco for %@ through StoneVPN's local proxy, but this network already uses its own proxy, so the system proxy is left as is: point apps at socks5h://127.0.0.1:%@ (Terminal: ALL_PROXY=socks5h://127.0.0.1:%@)." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ має пріоритет над Cisco для %2$@ через локальний проксі StoneVPN, але ця мережа вже має власний проксі, тож системний проксі лишається як є: вкажіть програмам socks5h://127.0.0.1:%3$@ (термінал: ALL_PROXY=socks5h://127.0.0.1:%4$@)."
+          }
+        }
+      }
+    },
+    "%@ has priority over Cisco for %@: browsers and apps that use the system proxy reach it through StoneVPN's local proxy, which connects from the tunnel's address. Terminal: ALL_PROXY=socks5h://127.0.0.1:%@." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ має пріоритет над Cisco для %2$@: браузери й програми, що беруть системний проксі, ходять туди через локальний проксі StoneVPN, який з'єднується з адреси тунелю. Термінал: ALL_PROXY=socks5h://127.0.0.1:%3$@."
+          }
+        }
+      }
+    },
     "%@ is caught by the split rule %@ → %@, and it could not be lifted: that DNS only answers inside the tunnel, so the VPN can't find its own server." : {
       "localizations" : {
         "uk" : {
@@ -154,12 +184,12 @@
         }
       }
     },
-    "%@ lost its routes (%@) — the session shows “connected”, but its traffic and DNS go nowhere." : {
+    "%@ lost its routes (%@) — the session shows “connected”, but its traffic goes nowhere." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ втратив маршрути (%2$@) — сесія «підключена», але її трафік і DNS ідуть у нікуди."
+            "value" : "%1$@ втратив маршрути (%2$@) — сесія «підключена», але її трафік іде в нікуди."
           }
         }
       }
@@ -180,6 +210,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ без інтернету"
+          }
+        }
+      }
+    },
+    "%@ now has priority over Cisco: local proxy 127.0.0.1:%@, system proxy set." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ тепер має пріоритет над Cisco: локальний проксі 127.0.0.1:%2$@, системний проксі встановлено."
           }
         }
       }
@@ -1150,12 +1190,12 @@
         }
       }
     },
-    "Cisco removed the routes of %@ (%@): its split tunnel claims these networks, so this tunnel's traffic and DNS go nowhere. The two can't work at the same time — disconnect Cisco and the routes come back." : {
+    "Cisco removed the routes of %@ (%@): its split tunnel claims these networks and deletes any other route into them, so this traffic goes into Cisco. Prefer %@: a local proxy connects to these networks from the tunnel's address (browsers and apps that use the system proxy) — or disconnect Cisco." : {
       "localizations" : {
         "uk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cisco стер маршрути %1$@ (%2$@): його split-тунель вважає ці мережі своїми, тож трафік і DNS цього тунелю йдуть у нікуди. Разом вони не працюватимуть — відключи Cisco, і маршрути повернуться."
+            "value" : "Cisco стер маршрути %1$@ (%2$@): його split-тунель вважає ці мережі своїми й видаляє будь-який інший маршрут у них, тож цей трафік іде в Cisco. Дай пріоритет %3$@: локальний проксі з'єднується з цими мережами з адреси тунелю (браузери й програми, що беруть системний проксі) — або відключи Cisco."
           }
         }
       }
@@ -1860,6 +1900,16 @@
         }
       }
     },
+    "Extra domains via this tunnel (comma-separated)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Додаткові домени через цей тунель (через кому)"
+          }
+        }
+      }
+    },
     "Failed: %@" : {
       "localizations" : {
         "uk" : {
@@ -2006,6 +2056,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Загальні"
+          }
+        }
+      }
+    },
+    "Give Back to Cisco" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Віддати Cisco"
           }
         }
       }
@@ -2256,6 +2316,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Завантаження…"
+          }
+        }
+      }
+    },
+    "Local proxy: %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Локальний проксі: %@"
           }
         }
       }
@@ -2786,6 +2856,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Шляхи"
+          }
+        }
+      }
+    },
+    "Prefer Defguard" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пріоритет Defguard"
           }
         }
       }
@@ -3330,6 +3410,16 @@
         }
       }
     },
+    "Retry Priority" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Повторити пріоритет"
+          }
+        }
+      }
+    },
     "Route" : {
       "localizations" : {
         "uk" : {
@@ -3757,6 +3847,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Система"
+          }
+        }
+      }
+    },
+    "System proxy: %@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системний проксі: %@"
+          }
+        }
+      }
+    },
+    "System proxy: not set — only apps you point at the proxy use it" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системний проксі не встановлено — проксі користуються лише програми, яким його вказано"
+          }
+        }
+      }
+    },
+    "System proxy: on (browsers, apps that use it)" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Системний проксі: увімкнено (браузери й програми, що його беруть)"
           }
         }
       }
@@ -4257,6 +4377,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Тунель упав"
+          }
+        }
+      }
+    },
+    "Tunnel priority — local proxy 127.0.0.1:%@" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пріоритет тунелю — локальний проксі 127.0.0.1:%@"
           }
         }
       }
@@ -4867,6 +4997,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "кожну хвилину"
+          }
+        }
+      }
+    },
+    "give a VPN tunnel priority for its networks" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "дати VPN-тунелю пріоритет у його мережах"
           }
         }
       }

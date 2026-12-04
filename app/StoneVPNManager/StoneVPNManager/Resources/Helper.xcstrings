@@ -265,6 +265,17 @@
         }
       }
     },
+    "could not save the original proxy settings" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "не вдалося зберегти початкові налаштування проксі"
+          }
+        }
+      }
+    },
     "could not write the primary DNS" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -375,6 +386,17 @@
         }
       }
     },
+    "invalid proxy URL: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "невірна адреса проксі: %@"
+          }
+        }
+      }
+    },
     "log unavailable: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -382,6 +404,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "лог недоступний: %@"
+          }
+        }
+      }
+    },
+    "no primary network service" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "немає основного мережевого сервісу"
           }
         }
       }
@@ -518,6 +551,28 @@
         }
       }
     },
+    "system proxy restored" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "системний проксі повернуто"
+          }
+        }
+      }
+    },
+    "system proxy → %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "системний проксі → %@"
+          }
+        }
+      }
+    },
     "the config changed during the check — try again" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -558,6 +613,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "профіль має належати вам: %@"
+          }
+        }
+      }
+    },
+    "the system did not take the proxy setting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "система не прийняла налаштування проксі"
+          }
+        }
+      }
+    },
+    "this network already uses a proxy (PAC or manual) — the system proxy is left as is" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ця мережа вже має проксі (PAC або ручний) — системний проксі лишається як є"
           }
         }
       }

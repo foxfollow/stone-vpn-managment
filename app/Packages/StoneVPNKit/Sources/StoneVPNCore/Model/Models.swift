@@ -1,4 +1,5 @@
 import Foundation
+import StoneVPNShared
 
 public enum Backend: String, CaseIterable, Codable, Identifiable, Sendable {
     case wireguard, openvpn, defguard, cisco
@@ -146,6 +147,14 @@ public struct NetworkInfo: Sendable, Equatable {
     public var defaultRouteIface: String?
     public var defaultRouteGateway: String?
     public var splitDefault: [String] = []  // 0/1 + 128.0/1 → utunN
+    /// PAC у глобальних проксі системи (якщо ввімкнено) — наш, коли ProxyPAC.isOurs.
+    public var pacURL: String?
+    /// helper змінив Proxies якогось сервісу й тримає оригінал (proxyPAC) — є що повертати.
+    public var proxyDisplaced = false
+    /// Мережа має власний проксі (чужий PAC / ручний) — наш PAC тоді не ставиться (ProxyPAC.isForeign).
+    public var foreignProxy = false
+    /// utun, до якого прив'язано наш основний DNS (InterfaceName запису), — тоді він scoped.
+    public var dnsOverrideIface: String?
     public var primaryIsTunnel: Bool { primaryIface.map(Parse.isTunnelIface) ?? false }
 }
 

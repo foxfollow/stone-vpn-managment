@@ -20,6 +20,9 @@ public enum PrivOp: Codable, Sendable, Equatable {
     case routeHostDelete(ip: String)
     /// Повернути маршрут NE-тунелю (Defguard), який стер інший VPN (Cisco «виправляє» таблицю) — v8.
     case routeNetAdd(net: String, prefix: Int, iface: String)
+    /// Системний PAC на локальний проксі «пріоритету тунелю» (StoneVPNCore TunnelProxy) — v10.
+    /// Лише `http://127.0.0.1:<порт>/stonevpn.pac[?v=…]`; nil — повернути, як було (див. ProxyPAC).
+    case proxyPAC(url: String?)
     // DNS
     case dnsSet(service: String, servers: [String])   // bounce: empty → значення; [] = empty
     case dnsPurge(uuids: [String])
@@ -28,7 +31,10 @@ public enum PrivOp: Codable, Sendable, Equatable {
     case resolverRemove(domain: String)
     /// Основний DNS: власний catch-all Supplemental-резолвер + "" прибирається з чужих
     /// catch-all записів (див. CatchAllDNS), оригінали — у dnsDisplacedKey. Clear повертає все.
-    case dnsOverride(servers: [String])
+    /// `iface` (v9): прив'язати резолвер до utun NE-тунелю (InterfaceName → if_index), як свій запис
+    /// робить сам Defguard: mDNSResponder тоді питає його scoped, повз таблицю маршрутів — інакше DNS
+    /// тунелю, чиї маршрути стер Cisco, з основного DNS мертвий.
+    case dnsOverride(servers: [String], iface: String? = nil)
     case dnsOverrideClear
     // Мережа / процеси
     case orderServices(names: [String])
@@ -78,13 +84,15 @@ public enum HelperConst {
     public static let appBundleID = "com.foxfollow.stonevpnmanager"
     public static let helperExecutable = "StoneVPNManagerHelper"
     /// Підняти при зміні PrivOp — застосунок запропонує перевстановити helper.
-    public static let version = 8   // 5: WGConfGuard; 6: PrivRequest (мова відповідей); 7: доступ за uid; 8: routeNetAdd
+    public static let version = 10  // 5: WGConfGuard; 6: PrivRequest (мова відповідей); 7: доступ за uid; 8: routeNetAdd; 10: proxyPAC, dnsOverride(iface:) (9 — лише dev-збірки)
     /// State-ключ основного DNS, який публікує helper (service id не має Setup-запису, як і Cisco).
     public static let dnsOverrideService = "com.foxfollow.stonevpnmanager.dns"
     public static var dnsOverrideKey: String { "State:/Network/Service/\(dnsOverrideService)/DNS" }
     /// Оригінальні MatchDomains витіснених записів: [State-ключ DNS: backup]. Поза Service/,
     /// щоб IPMonitor його не розбирав.
     public static let dnsDisplacedKey = "State:/Network/StoneVPNManager/DisplacedDNS"
+    /// Оригінали Proxies, які змінив proxyPAC: [State-ключ або "Setup:<сервіс>": словник].
+    public static let proxyDisplacedKey = "State:/Network/StoneVPNManager/DisplacedProxies"
 }
 
 @objc public protocol HelperXPC {

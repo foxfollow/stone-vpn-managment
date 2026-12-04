@@ -252,6 +252,11 @@ public final class Actions: @unchecked Sendable {
         _ = try await priv(ops.count == 1 ? ops[0] : .batch(ops))
     }
 
+    /// Системний PAC на локальний проксі пріоритету тунелю; nil — повернути проксі, як були.
+    public func setPAC(_ url: String?) async throws {
+        _ = try await priv(.proxyPAC(url: url))
+    }
+
     /// GUI Defguard зупиняє CLI-MFA-сесію і просить код у своєму вікні — закриваємо його
     /// (тунелі живуть у системному розширенні, не в GUI). Трей-застосунок інколи ігнорує quit → SIGTERM.
     public func dgQuitGUI() async {
@@ -440,16 +445,21 @@ public final class Actions: @unchecked Sendable {
         _ = try await priv(.batch(services.map { .dnsSet(service: $0, servers: servers) } + [.dnsFlush]))
     }
 
-    public func dnsProbe(_ server: String) async -> Bool {
+    /// `source`: адреса NE-тунелю, чий резолвер це. mDNSResponder шле запити до такого резолвера
+    /// scoped на його інтерфейс (`if_index` у `scutil --dns`), тож вони йдуть у тунель навіть коли
+    /// таблиця маршрутів веде цю адресу в інший VPN (Cisco стер маршрути Defguard). Звичайний `dig`
+    /// пішов би за таблицею і показав би «мертвий» живий DNS; `-b` дає той самий scoped-шлях.
+    public func dnsProbe(_ server: String, source: String? = nil) async -> Bool {
         if FileManager.default.isExecutableFile(atPath: "/usr/bin/dig") {
-            return await Shell.run("/usr/bin/dig", ["+time=2", "+tries=1", "+short", "@\(server)", "apple.com"], timeout: 5).ok
+            let bind = source.map { ["-b", $0] } ?? []
+            return await Shell.run("/usr/bin/dig", bind + ["+time=2", "+tries=1", "+short", "@\(server)", "apple.com"], timeout: 5).ok
         }
         return await Shell.run("/usr/bin/nslookup", ["-timeout=2", "-retry=1", "apple.com", server], timeout: 5).ok
     }
 
-    public func probeAll(_ servers: [String]) async -> [String: Bool] {
+    public func probeAll(_ servers: [String], sources: [String: String] = [:]) async -> [String: Bool] {
         await withTaskGroup(of: (String, Bool).self) { g in
-            for s in servers { g.addTask { (s, await self.dnsProbe(s)) } }
+            for s in servers { g.addTask { (s, await self.dnsProbe(s, source: sources[s])) } }
             var out: [String: Bool] = [:]
             for await (s, ok) in g { out[s] = ok }
             return out
@@ -506,8 +516,9 @@ public final class Actions: @unchecked Sendable {
         _ = try await priv(.batch(ops))
     }
 
-    public func setPrimaryDNS(_ servers: [String]?) async throws {
-        _ = try await priv(servers.map { .dnsOverride(servers: $0) } ?? .dnsOverrideClear)
+    /// `iface`: utun NE-тунелю, чий це DNS — резолвер прив'язується до нього (scoped).
+    public func setPrimaryDNS(_ servers: [String]?, iface: String? = nil) async throws {
+        _ = try await priv(servers.map { .dnsOverride(servers: $0, iface: iface) } ?? .dnsOverrideClear)
     }
     public func splitRemove(_ domain: String) async throws { _ = try await priv(.resolverRemove(domain: domain)) }
 

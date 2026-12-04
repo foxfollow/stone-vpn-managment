@@ -124,6 +124,9 @@ enum Executor {
             guard inet_pton(AF_INET, net, &a4) == 1, (8...32).contains(prefix) else { return .fail(L("invalid network: \(net)/\(String(prefix))")) }
             guard isTunnelIface(iface) else { return .fail(L("not a live tunnel interface: \(iface)")) }
             return run("/sbin/route", ["-q", "-n", "add", "-net", "\(net)/\(prefix)", "-interface", iface])
+        case .proxyPAC(let url):
+            if let url { guard ProxyPAC.validURL(url) else { return .fail(L("invalid proxy URL: \(url)")) } }
+            return proxyPAC(url)
 
         // ── DNS ──────────────────────────────────────────────────────────────
         case .dnsSet(let svc, let servers):
@@ -161,10 +164,12 @@ enum Executor {
             }
             _ = execute(.dnsFlush, waitAuthCleanup: false, caller: caller)
             return PrivResult(ok: true, output: "*.\(domain) → \(servers.joined(separator: " "))")
-        case .dnsOverride(let servers):
+        case .dnsOverride(let servers, let iface):
             guard !servers.isEmpty, servers.allSatisfy(isIP) else { return .fail(L("invalid DNS: \(servers.joined(separator: " "))")) }
+            if let iface { guard isTunnelIface(iface) else { return .fail(L("not a live tunnel interface: \(iface)")) } }
             guard let store = SCDynamicStoreCreate(nil, "StoneVPNHelper" as CFString, nil, nil) else { return .fail(L("SCDynamicStore unavailable")) }
-            let dict: [String: Any] = ["ServerAddresses": servers, "SupplementalMatchDomains": [""], "SearchOrder": 0]
+            var dict: [String: Any] = ["ServerAddresses": servers, "SupplementalMatchDomains": [""], "SearchOrder": 0]
+            if let iface { dict["InterfaceName"] = iface }
             // SetValue (не Temporary): запис живе й після виходу одноразового процесу (osascript-режим).
             guard SCDynamicStoreSetValue(store, HelperConst.dnsOverrideKey as CFString, dict as CFDictionary) else {
                 return .fail(L("could not write the primary DNS"))
@@ -215,6 +220,144 @@ enum Executor {
             if processAlive(pid) { kill(pid, SIGKILL) }
             return PrivResult(ok: true, output: L("PID \(String(pid)) stopped"))
         }
+    }
+
+    // ── Системний PAC для локального проксі (ProxyPAC) ─────────────────────
+    static func proxyStore() -> SCDynamicStore? { SCDynamicStoreCreate(nil, "StoneVPNHelper" as CFString, nil, nil) }
+
+    static func globalPAC(_ store: SCDynamicStore) -> String? {
+        guard let g = SCDynamicStoreCopyValue(store, "State:/Network/Global/Proxies" as CFString) as? [String: Any],
+              (g["ProxyAutoConfigEnable"] as? Int) == 1 else { return nil }
+        return g["ProxyAutoConfigURLString"] as? String
+    }
+
+    static func waitGlobalPAC(_ store: SCDynamicStore, _ url: String) -> Bool {
+        for _ in 0..<10 {
+            if globalPAC(store) == url { return true }
+            usleep(150_000)
+        }
+        return false
+    }
+
+    /// Резервна копія — root-файл у теці helper-а (Setup-зміна переживає перезавантаження, копія теж
+    /// мусить). Файл чужого власника / симлінк / доступний на запис іншим — ігнорується.
+    static func loadProxyBackup() -> [String: [String: Any]] {
+        var st = stat()
+        let path = ProxyPAC.backupFile
+        guard lstat(HelperAccessStore.dir, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR, st.st_uid == 0,
+              lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == 0, st.st_mode & 0o022 == 0,
+              let data = FileManager.default.contents(atPath: path),
+              let v = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: [String: Any]] else { return [:] }
+        return v
+    }
+
+    @discardableResult
+    static func saveProxyBackup(_ b: [String: [String: Any]], _ store: SCDynamicStore) -> Bool {
+        // Позначка для застосунку (читає без root): є що повертати.
+        if b.isEmpty { SCDynamicStoreRemoveValue(store, HelperConst.proxyDisplacedKey as CFString) } else {
+            SCDynamicStoreSetValue(store, HelperConst.proxyDisplacedKey as CFString, ["Keys": Array(b.keys)] as CFDictionary)
+        }
+        let path = ProxyPAC.backupFile
+        if b.isEmpty { unlink(path); return true }
+        let dir = HelperAccessStore.dir
+        var st = stat()
+        if lstat(dir, &st) != 0 {
+            guard (try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
+                                                            attributes: [.posixPermissions: 0o755, .ownerAccountID: 0, .groupOwnerAccountID: 0])) != nil
+            else { return false }
+        } else if (st.st_mode & S_IFMT) != S_IFDIR || st.st_uid != 0 {
+            return false
+        }
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: b, format: .binary, options: 0) else { return false }
+        let tmp = dir + "/.proxy-backup.\(getpid()).tmp"
+        unlink(tmp)
+        let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { return false }
+        let ok = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) } == data.count
+        fchown(fd, 0, 0); fchmod(fd, 0o600)
+        close(fd)
+        guard ok, rename(tmp, path) == 0 else { unlink(tmp); return false }
+        return true
+    }
+
+    /// Повернути один запис із резервної копії.
+    static func restoreProxies(_ store: SCDynamicStore, key: String, original: [String: Any]) {
+        if key.hasPrefix("Setup:") {
+            let svc = String(key.dropFirst(6))
+            guard networkServices().contains(svc) else { return }
+            if let u = original["URL"] as? String, !u.isEmpty, !ProxyPAC.isOurs(u) {
+                _ = run("/usr/sbin/networksetup", ["-setautoproxyurl", svc, u])
+            }
+            _ = run("/usr/sbin/networksetup", ["-setautoproxystate", svc, (original["Enabled"] as? Bool) == true ? "on" : "off"])
+        } else if original[ProxyPAC.absentMarker] != nil {
+            SCDynamicStoreRemoveValue(store, key as CFString)
+        } else if SCDynamicStoreCopyValue(store, key as CFString) != nil {
+            // Сервіс ще живий — повернути оригінал; зниклому не створювати запис наново.
+            SCDynamicStoreSetValue(store, key as CFString, ProxyPAC.strippingOurs(original) as CFDictionary)
+        }
+    }
+
+    /// Наш PAC, що лишився без копії (файл втрачено, стара збірка) — вимкнути і в State, і в Setup.
+    static func sweepOurPAC(_ store: SCDynamicStore) {
+        let keys = SCDynamicStoreCopyKeyList(store, "State:/Network/Service/.*/Proxies" as CFString) as? [String] ?? []
+        for k in keys {
+            guard let d = SCDynamicStoreCopyValue(store, k as CFString) as? [String: Any],
+                  ProxyPAC.isOurs(d["ProxyAutoConfigURLString"] as? String) else { continue }
+            SCDynamicStoreSetValue(store, k as CFString, ProxyPAC.strippingOurs(d) as CFDictionary)
+        }
+        for svc in networkServices() {
+            let g = ProxyPAC.parseGetAutoProxy(run("/usr/sbin/networksetup", ["-getautoproxyurl", svc]).output)
+            if ProxyPAC.isOurs(g.url), g.enabled { _ = run("/usr/sbin/networksetup", ["-setautoproxystate", svc, "off"]) }
+        }
+    }
+
+    static func proxyPAC(_ url: String?) -> PrivResult {
+        guard let store = proxyStore() else { return .fail(L("SCDynamicStore unavailable")) }
+        var backup = loadProxyBackup()
+        guard let url else {
+            for (k, orig) in backup { restoreProxies(store, key: k, original: orig) }
+            backup = [:]
+            saveProxyBackup(backup, store)
+            sweepOurPAC(store)
+            return PrivResult(ok: true, output: L("system proxy restored"))
+        }
+        guard let primary = (SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any])?["PrimaryService"] as? String,
+              primary.range(of: #"^[0-9A-Za-z.-]+$"#, options: .regularExpression) != nil else {
+            return .fail(L("no primary network service"))
+        }
+        let foreign = L("this network already uses a proxy (PAC or manual) — the system proxy is left as is")
+        // 1) State-запис первинного сервісу (configd бере його, якщо він є — NE/IKEv2 VPN).
+        let stateKey = "State:/Network/Service/\(primary)/Proxies"
+        for (k, orig) in backup where k != stateKey && !k.hasPrefix("Setup:") {
+            restoreProxies(store, key: k, original: orig)          // первинний змінився — старому повернути
+            backup[k] = nil
+        }
+        let cur = SCDynamicStoreCopyValue(store, stateKey as CFString) as? [String: Any]
+        let setup = SCDynamicStoreCopyValue(store, "Setup:/Network/Service/\(primary)/Proxies" as CFString) as? [String: Any]
+        guard !ProxyPAC.isForeign(cur ?? setup) else { saveProxyBackup(backup, store); return .fail(foreign) }
+        if backup[stateKey] == nil { backup[stateKey] = cur.map(ProxyPAC.strippingOurs) ?? [ProxyPAC.absentMarker: true] }
+        var dict = ProxyPAC.strippingOurs(cur ?? setup ?? [:])
+        dict["ProxyAutoConfigEnable"] = 1
+        dict["ProxyAutoConfigURLString"] = url
+        guard saveProxyBackup(backup, store) else { return .fail(L("could not save the original proxy settings")) }
+        SCDynamicStoreSetValue(store, stateKey as CFString, dict as CFDictionary)
+        if waitGlobalPAC(store, url) { return PrivResult(ok: true, output: L("system proxy → \(url)")) }
+        // 2) configd узяв Setup (звичайний Wi-Fi/Ethernet) — через networksetup, з оригіналом у копії.
+        guard let svc = (SCDynamicStoreCopyValue(store, "Setup:/Network/Service/\(primary)" as CFString) as? [String: Any])?["UserDefinedName"] as? String,
+              networkServices().contains(svc) else {
+            return .fail(L("the system did not take the proxy setting"))
+        }
+        let g = ProxyPAC.parseGetAutoProxy(run("/usr/sbin/networksetup", ["-getautoproxyurl", svc]).output)
+        if g.enabled, !ProxyPAC.isOurs(g.url) { return .fail(foreign) }
+        let setupKey = "Setup:\(svc)"
+        if backup[setupKey] == nil {
+            backup[setupKey] = ProxyPAC.isOurs(g.url) ? ["URL": "", "Enabled": false] : ["URL": g.url ?? "", "Enabled": g.enabled]
+            guard saveProxyBackup(backup, store) else { return .fail(L("could not save the original proxy settings")) }
+        }
+        _ = run("/usr/sbin/networksetup", ["-setautoproxyurl", svc, url])
+        _ = run("/usr/sbin/networksetup", ["-setautoproxystate", svc, "on"])
+        return waitGlobalPAC(store, url) ? PrivResult(ok: true, output: L("system proxy → \(url)"))
+            : .fail(L("the system did not take the proxy setting"))
     }
 
     /// /var/run/stonevpn (root 0700) — копії профілів, які читає openvpn (там ключі: лише root).
