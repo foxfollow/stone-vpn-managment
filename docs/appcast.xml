@@ -14,6 +14,28 @@
     </new>
 
     <item>
+        <title>Version 1.1.0</title>
+        <link>https://foxfollow.github.io/stone-vpn-managment/</link>
+        <sparkle:version>2</sparkle:version>
+        <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+        <description><![CDATA[<h2>Version 1.1.0</h2><ul><li>Defguard and Cisco Secure Client at the same time: when Cisco deletes a Defguard tunnel's routes, “Prefer Defguard” starts a local proxy that connects to that tunnel's networks from the tunnel's own address, and points the system proxy (PAC) at it for those domains and networks only — browsers and apps that use the system proxy reach both VPNs; terminal tools can use ALL_PROXY=socks5h://127.0.0.1:47080</li>
+<li>DNS of a Defguard / Cisco tunnel is probed through its own tunnel, the way macOS queries it, so it is no longer shown as “not responding” while it works; choosing it as the primary DNS keeps it bound to the tunnel</li>
+<li>Automatic split DNS lifts a tunnel's rules while Cisco has taken its routes, instead of sending those names into Cisco</li>
+<li>A network that already uses its own proxy (PAC or manual) keeps it — the local proxy then serves only the apps pointed at it; the system proxy is restored on quit and when either VPN disconnects</li>
+<li>The helper protocol changed — after updating, the app asks to reinstall the helper</li></ul>]]></description>
+        <pubDate>Fri, 04 Dec 2026 10:09:12 +0000</pubDate>
+        <enclosure
+            url="https://github.com/foxfollow/stone-vpn-managment/releases/download/v1.1.0/StoneVPNManager.zip"
+            sparkle:version="2"
+            sparkle:shortVersionString="1.1.0"
+            sparkle:edSignature="MA0RSGCGL1UBeQIUasl7wXbkZuZE8qsFNqG/4Rp7dvbDEuhBQrHuIot3B19OWlmEzXNizTMeAAJGUQ01ACTbDQ=="
+            length="6311516"
+            type="application/octet-stream"
+        />
+    </item>
+
+    <item>
         <title>Version 1.0.0</title>
         <link>https://foxfollow.github.io/stone-vpn-managment/</link>
         <sparkle:version>1</sparkle:version>
