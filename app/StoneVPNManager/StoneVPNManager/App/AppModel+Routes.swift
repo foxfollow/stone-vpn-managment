@@ -200,13 +200,13 @@ extension AppModel {
 
     private func notifyRouteIssue(_ i: RouteIssue) {
         let c = UNMutableNotificationContent()
-        c.title = String(localized: "Route in question: \(i.label)")
+        c.title = redact(String(localized: "Route in question: \(i.label)"))
         let what = i.networkLabel.map {
             String(localized: "Server \(i.host) goes via \(i.viaOwner) (\(i.via)) on the network “\($0)” — a tunnel inside a tunnel.")
         } ?? String(localized: "Server \(i.host) goes via \(i.viaOwner) (\(i.via)) — a tunnel inside a tunnel.")
         let ask = i.gateway.map { String(localized: "Accept it, or send it direct via \($0)?") }
             ?? String(localized: "There is no LAN gateway to go around it.")
-        c.body = what + " " + ask
+        c.body = redact(what + " " + ask)
         c.categoryIdentifier = Self.routeCategory
         c.userInfo = ["issue": i.id]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "route:\(i.id)", content: c, trigger: nil))

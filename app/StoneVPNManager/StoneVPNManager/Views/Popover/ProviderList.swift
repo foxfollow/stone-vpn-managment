@@ -72,10 +72,10 @@ struct ProviderCell: View {
                         Text(row.backend.title).fontWeight(.semibold)
                         if let main = row.main {
                             Text("·").foregroundStyle(.secondary)
-                            Text(model.prefs.display(main.profile)).lineLimit(1).truncationMode(.middle)
+                            Text(model.shown(main.profile)).lineLimit(1).truncationMode(.middle)
                         }
                     }
-                    Text(row.main.map { subtitle($0, isMain: true) } ?? String(localized: "no profiles"))
+                    Text(row.main.map { redact(subtitle($0, isMain: true)) } ?? String(localized: "no profiles"))
                         .font(.system(size: 11))
                         .foregroundStyle(row.main?.status.color ?? .secondary)
                         .lineLimit(1).truncationMode(.tail)
@@ -107,8 +107,8 @@ struct ProviderCell: View {
                     ProfileSwitch(status: it.status, small: true, label: switchLabel(it)) {
                         model.toggle(it)
                     }
-                    Text(model.prefs.display(it.profile)).font(.system(size: 12.5)).lineLimit(1)
-                    Text(subtitle(it, isMain: false)).font(.system(size: 11)).foregroundStyle(it.status.color).lineLimit(1).truncationMode(.tail)
+                    Text(model.shown(it.profile)).font(.system(size: 12.5)).lineLimit(1)
+                    Text(redact(subtitle(it, isMain: false))).font(.system(size: 11)).foregroundStyle(it.status.color).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
                     if it.status == .stale { renewButton(it) }
                     favoriteButton(it)
@@ -166,7 +166,7 @@ struct ProviderCell: View {
 
     /// Підпис перемикача для VoiceOver: дія + профіль.
     private func switchLabel(_ it: ProfileItem) -> String {
-        let name = model.prefs.display(it.profile)
+        let name = model.shown(it.profile)
         return it.status.isActive ? String(localized: "Disconnect \(name)") : String(localized: "Connect \(name)")
     }
 
@@ -209,7 +209,7 @@ struct ForeignRow: View {
                     Text(session.name).fontWeight(.semibold)
                     Text(allowed ? "· foreign, allowed" : "· foreign").foregroundStyle(.secondary)
                 }
-                Text([session.iface, session.address, primary ? "default route + DNS" : nil].compactMap { $0 }.joined(separator: " · "))
+                Text(redact([session.iface, session.address, primary ? "default route + DNS" : nil].compactMap { $0 }.joined(separator: " · ")))
                     .font(.system(size: 11)).foregroundStyle(allowed ? Color.secondary : .purple)
             }
             Spacer()

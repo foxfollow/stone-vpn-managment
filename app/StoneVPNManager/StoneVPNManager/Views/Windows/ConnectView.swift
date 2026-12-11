@@ -27,8 +27,8 @@ struct ConnectView: View {
             HStack(spacing: 12) {
                 BackendBadge(backend: p.backend, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.prefs.display(p)).font(.system(size: 15, weight: .semibold))
-                    Mono([p.endpoint, p.backend == .openvpn ? "\(p.name).ovpn" : nil].compactMap { $0 }.joined(separator: " · "), size: 11.5)
+                    Text(model.shown(p)).font(.system(size: 15, weight: .semibold))
+                    Mono(redact([p.endpoint, p.backend == .openvpn ? "\(p.name).ovpn" : nil].compactMap { $0 }.joined(separator: " · ")), size: 11.5)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -38,7 +38,7 @@ struct ConnectView: View {
             }
 
             if p.backend == .cisco, let from = r.ciscoSwitchFrom {
-                warning("Cisco Secure Client keeps only one session, and it is connected to \(from) now. “Switch Session” disconnects it first, then connects here; Cancel leaves it as it is.")
+                warning("Cisco Secure Client keeps only one session, and it is connected to \(redact(from)) now. “Switch Session” disconnects it first, then connects here; Cancel leaves it as it is.")
             }
 
             if r.guiRunning {
@@ -72,7 +72,7 @@ struct ConnectView: View {
                     ForEach(Array(r.steps.enumerated()), id: \.offset) { i, s in
                         HStack(spacing: 6) {
                             if i == r.steps.count - 1, r.running { ProgressView().controlSize(.mini) } else { Image(systemName: "checkmark").foregroundStyle(.green) }
-                            Text(s)
+                            Text(redact(s))
                         }
                     }
                 }
@@ -83,7 +83,7 @@ struct ConnectView: View {
             }
 
             if let e = r.error {
-                Text(e).font(.system(size: 12, design: .monospaced)).foregroundStyle(.red)
+                Text(redact(e)).font(.system(size: 12, design: .monospaced)).foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
 
@@ -113,12 +113,17 @@ struct ConnectView: View {
     @ViewBuilder private func ciscoFields(_ r: ConnectRequest) -> some View {
         field("Host", hint: Text("A port is allowed: host:8448. A new host is saved to the profile list.")) {
             HStack(spacing: 6) {
-                TextField(String("vpn.example.com:443"), text: bind(\.host)).textFieldStyle(.roundedBorder).focused($focus, equals: .host)
-                    .font(.system(size: 13, design: .monospaced))
+                if incognito {
+                    // Поле показало б справжній хост; вибір зі списку нижче працює й так.
+                    Mono(redact(r.host).ifEmpty("—"), size: 13).frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    TextField(String("vpn.example.com:443"), text: bind(\.host)).textFieldStyle(.roundedBorder).focused($focus, equals: .host)
+                        .font(.system(size: 13, design: .monospaced))
+                }
                 if !r.hostOptions.isEmpty {
                     Menu {
                         ForEach(r.hostOptions, id: \.self) { h in
-                            Button(h) { Task { await model.selectCiscoHost(h) } }
+                            Button(redact(h)) { Task { await model.selectCiscoHost(h) } }
                         }
                     } label: { Image(systemName: "chevron.down") }
                     .menuStyle(.borderlessButton).fixedSize()
@@ -127,7 +132,7 @@ struct ConnectView: View {
             .onSubmit { Task { await model.selectCiscoHost(model.connect?.host ?? "") } }
         }
         HStack(alignment: .top, spacing: 10) {
-            field("Group", hint: Text(groupHint(r))) {
+            field("Group", hint: Text(redact(groupHint(r)))) {
                 HStack(spacing: 6) {
                     if r.groupsLoading {
                         ProgressView().controlSize(.small)
@@ -171,7 +176,7 @@ struct ConnectView: View {
                 .font(.system(size: 10.5)).foregroundStyle(.secondary)
         }
         if let b = r.banner {
-            ScrollView { Text(b).font(.system(size: 11)).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
+            ScrollView { Text(redact(b)).font(.system(size: 11)).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
                 .frame(maxHeight: 90)
                 .padding(8)
                 .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
@@ -192,15 +197,15 @@ struct ConnectView: View {
 
     private func gatewayPicker(_ plan: RouteFixPlan) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            let hosts = plan.need.map { "\($0.host) (\($0.ip))" }.joined(separator: ", ")
+            let hosts = redact(plan.need.map { "\($0.host) (\($0.ip))" }.joined(separator: ", "))
             Text("Route-fix gateway for \(hosts)")
                 .font(.system(size: 12, weight: .semibold))
             ForEach(plan.candidates, id: \.gw) { c in gwOption(c.gw, c.label) }
             gwOption("", String(localized: "Skip route-fix"))
-            HStack {
+            if !incognito { HStack {
                 Text("Other IP").font(.system(size: 12)).foregroundStyle(.secondary)
                 TextField(String("192.168.0.1"), text: bind(\.gateway)).textFieldStyle(.roundedBorder).frame(width: 140)
-            }
+            } }
             if plan.candidates.contains(where: { $0.kind == .tunnel }) {
                 Text("Server behind another VPN, but no route to it? Pick the tunnel's gateway.")
                     .font(.system(size: 10.5)).foregroundStyle(.secondary)
@@ -218,9 +223,9 @@ struct ConnectView: View {
         return Button { model.connect?.gateway = gw } label: {
             HStack(spacing: 10) {
                 Image(systemName: on ? "largecircle.fill.circle" : "circle").foregroundStyle(on ? Color.accentColor : .secondary)
-                Mono(gw.isEmpty ? "—" : gw, size: 12)
+                Mono(gw.isEmpty ? "—" : redact(gw), size: 12)
                 Spacer()
-                Text(label).font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(redact(label)).font(.system(size: 11)).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
             .background(on ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))

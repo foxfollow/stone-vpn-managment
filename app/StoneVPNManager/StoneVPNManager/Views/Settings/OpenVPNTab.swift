@@ -57,10 +57,10 @@ struct RouteFixList: View {
                 Text("Ask").tag("ask")
                 Text("LAN Gateway").tag("lan")
                 Text("Never").tag("off")
-                if case .gateway(let g) = model.prefs.settings(for: p).routeFix { Text("Gateway \(g)").tag("gw:\(g)") }
-                if !model.config.defaultGateway.isEmpty { let g = model.config.defaultGateway; Text("Gateway \(g)").tag("gw:\(g)") }
+                if case .gateway(let g) = model.prefs.settings(for: p).routeFix { Text("Gateway \(redact(g))").tag("gw:\(g)") }
+                if !model.config.defaultGateway.isEmpty { let g = model.config.defaultGateway; Text("Gateway \(redact(g))").tag("gw:\(g)") }
             } label: {
-                HStack { BackendBadge(backend: p.backend, size: 16); Text(model.prefs.display(p)) }
+                HStack { BackendBadge(backend: p.backend, size: 16); Text(model.shown(p)) }
             }
             .settingsAnchor(p.key == profiles.first?.key ? "openvpn.routeFixList" : "openvpn.rf.\(p.key)")
         }

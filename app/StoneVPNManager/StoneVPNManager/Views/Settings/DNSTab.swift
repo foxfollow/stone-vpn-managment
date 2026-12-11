@@ -38,11 +38,11 @@ struct DNSTab: View {
                 }
                 ForEach(model.prefs.dnsBaseline.keys.sorted(), id: \.self) { svc in
                     LabeledContent(svc) {
-                        Mono(model.prefs.dnsBaseline[svc]!.isEmpty ? "DHCP" : model.prefs.dnsBaseline[svc]!.joined(separator: " "), size: 12)
+                        Mono(model.prefs.dnsBaseline[svc]!.isEmpty ? "DHCP" : redact(model.prefs.dnsBaseline[svc]!.joined(separator: " ")), size: 12)
                     }
                 }
                 if !model.prefs.wgDNSSeen.isEmpty {
-                    LabeledContent("Tunnel DNS (never taken into the baseline)") { Mono(model.prefs.wgDNSSeen.joined(separator: " "), size: 12) }
+                    LabeledContent("Tunnel DNS (never taken into the baseline)") { Mono(redact(model.prefs.wgDNSSeen.joined(separator: " ")), size: 12) }
                 }
                 HStack {
                     Button("Restore Now") { Task { await model.restoreServiceDNS(background: false) } }
@@ -68,12 +68,12 @@ struct DNSTab: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 if model.splitRules.isEmpty { Text("No rules").foregroundStyle(.secondary) }
                 ForEach(model.splitRules, id: \.domain) { r in
-                    LabeledContent(r.domain) { Mono(r.servers.joined(separator: " "), size: 12) }
+                    LabeledContent(redact(r.domain)) { Mono(redact(r.servers.joined(separator: " ")), size: 12) }
                     if let st = model.splitAutoState(r.domain) {
-                        Label(st, systemImage: "arrow.triangle.2.circlepath").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Label(redact(st), systemImage: "arrow.triangle.2.circlepath").font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     ForEach(model.splitWarnings(domain: r.domain, servers: r.servers), id: \.self) {
-                        Label($0, systemImage: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(.orange)
+                        Label(redact($0), systemImage: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(.orange)
                     }
                 }
                 Text("Add or remove them in the popover: DNS → Set DNS / split.").font(.system(size: 11)).foregroundStyle(.secondary)

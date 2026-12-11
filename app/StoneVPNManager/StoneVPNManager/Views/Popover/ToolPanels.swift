@@ -24,14 +24,14 @@ struct DNSPanel: View {
                         if n.dnsServers.isEmpty { Text("(empty)").foregroundStyle(.red) }
                         ForEach(n.dnsServers, id: \.self) { s in
                             let ok = model.dnsProbes[s]
-                            Mono(s + (ok == true ? " ✓" : ok == false ? " ✗" : ""))
+                            Mono(redact(s) + (ok == true ? " ✓" : ok == false ? " ✗" : ""))
                                 .foregroundStyle(ok == false ? .red : ok == true ? .green : .primary)
                         }
                     }
                 }
                 GridRow {
                     Text("Owner").foregroundStyle(.secondary)
-                    Text(n.dnsOwnerLabel ?? n.dnsOwner ?? "—")
+                    Text(redact(n.dnsOwnerLabel ?? n.dnsOwner ?? "—"))
                 }
                 if !n.orphanDNS.isEmpty {
                     GridRow {
@@ -45,7 +45,7 @@ struct DNSPanel: View {
             if customOpen { customEditor }
             if model.snap.network.dnsOverride != nil, !model.snap.network.displacedDNS.isEmpty {
                 let n = model.snap.network
-                let displaced = n.displacedDNS.map { n.dnsServiceLabels[$0] ?? $0 }.joined(separator: ", ")
+                let displaced = redact(n.displacedDNS.map { n.dnsServiceLabels[$0] ?? $0 }.joined(separator: ", "))
                 Text("Displaced while chosen: \(displaced). Their internal domains go through split DNS.")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -61,7 +61,7 @@ struct DNSPanel: View {
             if !model.doctorLog.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(Array(model.doctorLog.enumerated()), id: \.offset) { _, l in
-                        Text(l).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(redact(l)).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(8)
@@ -113,7 +113,7 @@ struct DNSPanel: View {
                     if !group.isEmpty { Divider() }
                     ForEach(group) { c in
                         Button { model.setPrimaryDNS(c) } label: {
-                            checked("\(c.label) — \(c.servers.joined(separator: ", "))", model.primaryDNSChoice == c.id)
+                            checked(redact("\(c.label) — \(c.servers.joined(separator: ", "))"), model.primaryDNSChoice == c.id)
                         }
                     }
                 }
@@ -122,7 +122,7 @@ struct DNSPanel: View {
                     customOpen = true
                 }
             } label: {
-                Text(primaryLabel).lineLimit(1)
+                Text(redact(primaryLabel)).lineLimit(1)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
@@ -189,17 +189,20 @@ struct DNSPanel: View {
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 4) {
                             if !warn.isEmpty { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.system(size: 10)) }
-                            Mono("\(r.domain) → \(r.servers.joined(separator: " "))")
+                            Mono(redact("\(r.domain) → \(r.servers.joined(separator: " "))"))
                             Spacer(minLength: 4)
-                            Button { startEdit(r) } label: { Image(systemName: "pencil") }
-                                .buttonStyle(.borderless).help("Edit the rule")
+                            // Редактор показав би справжні домен і DNS.
+                            if !incognito {
+                                Button { startEdit(r) } label: { Image(systemName: "pencil") }
+                                    .buttonStyle(.borderless).help("Edit the rule")
+                            }
                             Button { model.removeSplit(r.domain) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                                 .buttonStyle(.borderless).help("Remove the rule")
                         }
                         if let st = model.splitAutoState(r.domain) {
-                            Label(st, systemImage: "arrow.triangle.2.circlepath").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            Label(redact(st), systemImage: "arrow.triangle.2.circlepath").font(.system(size: 10.5)).foregroundStyle(.secondary)
                         }
-                        ForEach(warn, id: \.self) { Text($0).font(.system(size: 10.5)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+                        ForEach(warn, id: \.self) { Text(redact($0)).font(.system(size: 10.5)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
                     }
                 }
             }
@@ -221,7 +224,7 @@ struct DNSPanel: View {
                 if model.dnsCandidates.contains(where: { $0.kind != .fixed }) {
                     Menu {
                         ForEach(model.dnsCandidates.filter { $0.kind != .fixed }) { c in
-                            Button(String("\(c.label) — \(c.servers.joined(separator: ", "))")) { editServers = c.servers.first ?? "" }
+                            Button(redact("\(c.label) — \(c.servers.joined(separator: ", "))")) { editServers = c.servers.first ?? "" }
                         }
                     } label: { Image(systemName: "network") }
                     .menuStyle(.borderlessButton).fixedSize()
@@ -233,7 +236,7 @@ struct DNSPanel: View {
                     .toggleStyle(.checkbox).font(.system(size: 11))
                     .help("The rule is removed from /etc/resolver while the tunnel carrying this DNS is down and comes back once it is up — so it can't hide the VPN's own server.")
             }
-            ForEach(warn, id: \.self) { Text($0).font(.system(size: 10.5)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            ForEach(warn, id: \.self) { Text(redact($0)).font(.system(size: 10.5)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
                 Button("Cancel") { editing = nil }
@@ -294,7 +297,7 @@ struct RoutesPanel: View {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 4) {
                 GridRow {
                     Text("Default").foregroundStyle(.secondary)
-                    Text([n.defaultRouteIface, n.defaultRouteGateway.map { "via \($0)" }].compactMap { $0 }.joined(separator: " ").ifEmpty(String(localized: "none")))
+                    Text(redact([n.defaultRouteIface, n.defaultRouteGateway.map { "via \($0)" }].compactMap { $0 }.joined(separator: " ").ifEmpty(String(localized: "none"))))
                         .foregroundStyle(n.defaultRouteIface == nil ? .red : .primary)
                 }
                 GridRow {
@@ -313,10 +316,10 @@ struct RoutesPanel: View {
             if model.snap.routeGroups.isEmpty { Text("No live tunnels").foregroundStyle(.secondary) }
             ForEach(model.snap.routeGroups) { g in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: "\(g.iface) · \(g.owner ?? String(localized: "owner unknown"))  \(g.address)").font(.system(size: 11.5, weight: .semibold))
+                    Text(verbatim: redact("\(g.iface) · \(g.owner ?? String(localized: "owner unknown"))  \(g.address)")).font(.system(size: 11.5, weight: .semibold))
                     if g.routes.isEmpty { Text("(none)").foregroundStyle(.secondary) }
                     ForEach(Array(g.routes.enumerated()), id: \.offset) { _, r in
-                        Mono(r.dest + (r.via.map { "  via \($0)" } ?? ""), size: 11).foregroundStyle(.secondary)
+                        Mono(redact(r.dest + (r.via.map { "  via \($0)" } ?? "")), size: 11).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -324,7 +327,7 @@ struct RoutesPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Route-fix (to VPN servers, around the tunnel)").font(.system(size: 11.5, weight: .semibold))
                     ForEach(model.snap.routeFixRoutes, id: \.self) { r in
-                        Mono("\(r.dest)  via \(r.gateway) (\(r.iface))", size: 11).foregroundStyle(.secondary)
+                        Mono(redact("\(r.dest)  via \(r.gateway) (\(r.iface))"), size: 11).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -332,7 +335,7 @@ struct RoutesPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Tunnel priority — local proxy 127.0.0.1:\(String(port))").font(.system(size: 11.5, weight: .semibold))
                     ForEach(model.proxyRoutes, id: \.self) { r in
-                        Mono("\((r.nets + r.domains).joined(separator: ", "))  → \(r.source)", size: 11).foregroundStyle(.secondary)
+                        Mono(redact("\((r.nets + r.domains).joined(separator: ", "))  → \(r.source)"), size: 11).foregroundStyle(.secondary)
                     }
                     Text(ProxyPAC.isOurs(n.pacURL) ? LocalizedStringKey("System proxy: on (browsers, apps that use it)") : LocalizedStringKey("System proxy: not set — only apps you point at the proxy use it"))
                         .font(.system(size: 10.5)).foregroundStyle(ProxyPAC.isOurs(n.pacURL) ? Color.secondary : Color.orange)
@@ -346,10 +349,10 @@ struct RoutesPanel: View {
                     ForEach(model.prefs.routeDecisions.sorted(by: { $0.key < $1.key }), id: \.key) { d in
                         let p = RouteIssue.parseDecisionKey(d.key)
                         HStack(spacing: 4) {
-                            let scope = p.network.map { String(localized: "network “\(model.prefs.networkNames[$0] ?? $0)”") }
+                            let scope = p.network.map { String(localized: "network “\(redact(model.prefs.networkNames[$0] ?? $0))”") }
                                 ?? String(localized: "all networks")
                             let verdict = d.value == "keep" ? String(localized: "accepted") : String(localized: "direct via LAN")
-                            Text("\(p.profile.replacingOccurrences(of: ":", with: " · ")) via \(p.owner) · \(scope): \(verdict)")
+                            Text("\(redact(p.profile.replacingOccurrences(of: ":", with: " · "))) via \(p.owner) · \(scope): \(verdict)")
                                 .foregroundStyle(.secondary)
                             Spacer(minLength: 4)
                             Button { model.resetRouteDecision(d.key) } label: { Image(systemName: "arrow.uturn.backward.circle") }
@@ -359,7 +362,7 @@ struct RoutesPanel: View {
                     ForEach(model.prefs.tunnelPriority, id: \.self) { key in
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 4) {
-                                Text("\(key.replacingOccurrences(of: ":", with: " · ")) has priority over Cisco").foregroundStyle(.secondary)
+                                Text("\(redact(key.replacingOccurrences(of: ":", with: " · "))) has priority over Cisco").foregroundStyle(.secondary)
                                 Spacer(minLength: 4)
                                 Button { model.resetTunnelPriority(key) } label: { Image(systemName: "arrow.uturn.backward.circle") }
                                     .buttonStyle(.borderless).help("Give Back to Cisco")
@@ -392,6 +395,15 @@ struct TunnelDomainsField: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        if incognito {
+            Mono(redact(text).ifEmpty("—"), size: 11).foregroundStyle(.secondary)
+                .onAppear { text = (model.prefs.tunnelDomains[key] ?? []).joined(separator: ", ") }
+        } else {
+            field
+        }
+    }
+
+    private var field: some View {
         TextField("Extra domains via this tunnel (comma-separated)", text: $text)
             .textFieldStyle(.roundedBorder).font(.system(size: 11)).controlSize(.small)
             .focused($focused)
@@ -426,7 +438,7 @@ struct NetworkPanel: View {
                             Text(verbatim: "· \(s.device.isEmpty ? (s.hwPort.isEmpty ? "VPN" : s.hwPort) : s.device)").foregroundStyle(.secondary)
                         }
                         if let dns = model.serviceDNS[s.name], !dns.isEmpty, s.enabled {
-                            Mono("DNS " + dns.joined(separator: " "), size: 10.5).foregroundStyle(.secondary)
+                            Mono("DNS " + redact(dns.joined(separator: " ")), size: 10.5).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()

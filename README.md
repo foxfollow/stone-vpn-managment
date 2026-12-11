@@ -100,6 +100,10 @@ EdDSA signature. Full walkthrough (first launch, helper, backends, uninstall):
 The menu bar icon shows state by colour: grey outline — no tunnels, green + number — tunnels up,
 orange — connecting, red "!" — DNS/network problem, purple — a foreign VPN owns the network.
 
+**Incognito mode** — Option-click the menu bar icon: domains and IP addresses on screen are replaced
+with made-up ones (`example.com`, RFC 5737 IPs), handy for showing the app to someone. Option-click
+again (or "Turn Off" in the popover) to leave it; it never survives a restart.
+
 <p align="center">
   <img src="docs/resources/screens/en/profiles.png" width="780" alt="Profiles window (mockup, made-up data)">
 </p>

@@ -43,9 +43,9 @@ struct StoneVPNManagerApp: App {
         } label: {
             Image(nsImage: MenuIcon.image(tone: model.tone, count: model.snap.upCount,
                                           colored: model.prefs.iconColored, showCount: model.prefs.iconShowCount,
-                                          label: model.prefs.iconShowName ? activeName : nil))
+                                          label: model.prefs.iconShowName ? redact(activeName) : nil))
                 .renderingMode(model.prefs.iconColored ? .original : .template)
-                .accessibilityLabel("StoneVPN: \(model.headline)")
+                .accessibilityLabel("StoneVPN: \(redact(model.headline))")
         }
         .menuBarExtraStyle(.window)
 
@@ -70,7 +70,7 @@ struct StoneVPNManagerApp: App {
 
     private var activeName: String? {
         model.snap.sessions.first { $0.state == .up }.map { s in
-            s.profileKey.flatMap { k in model.snap.profiles.values.joined().first { $0.key == k } }.map(model.prefs.display) ?? s.name
+            s.profileKey.flatMap { k in model.snap.profiles.values.joined().first { $0.key == k } }.map(model.shown) ?? s.name
         }
     }
 }

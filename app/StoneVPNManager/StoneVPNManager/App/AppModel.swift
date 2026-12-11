@@ -1655,8 +1655,9 @@ final class AppModel {
 
     func notify(_ title: String, _ body: String) {
         let c = UNMutableNotificationContent()
-        c.title = title
-        c.body = body
+        // Інкогніто: банер сповіщення теж видно тому, кому показують застосунок.
+        c.title = redact(title)
+        c.body = redact(body)
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
     }
 }

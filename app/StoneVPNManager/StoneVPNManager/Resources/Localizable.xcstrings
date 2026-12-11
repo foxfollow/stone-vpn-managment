@@ -1820,6 +1820,16 @@
         }
       }
     },
+    "Domains and IP addresses are replaced with placeholders. Option-click the icon to turn it off." : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Домени й IP-адреси підмінено на вигадані. Вимкнути — клік по іконці з Option."
+          }
+        }
+      }
+    },
     "Done" : {
       "localizations" : {
         "uk" : {
@@ -2186,6 +2196,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "У фоні"
+          }
+        }
+      }
+    },
+    "Incognito mode is on" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Режим інкогніто ввімкнено"
           }
         }
       }
@@ -4397,6 +4417,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Маршрути тунелю стерто"
+          }
+        }
+      }
+    },
+    "Turn Off" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вимкнути"
           }
         }
       }

@@ -390,6 +390,16 @@ which SMAppService needs for the helper; test = `swift test` in the package).
   (`SettingsNavigation.swift`) and a sidebar search over `SettingsSearchIndex` (localized titles + English
   and Ukrainian keywords, config.env keys). **A new setting needs an index entry and
   `.settingsAnchor("<id>")` on its row** — the search opens the page, scrolls to the anchor, highlights it.
+- **Incognito mode** (`App/Incognito.swift`, `Redactor` in StoneVPNCore): Option-click on the menubar icon
+  (PopoverView `onAppear` reads `NSEvent.modifierFlags` — MenuBarExtra exposes no click) toggles it; a strip
+  on top of the popover says so and has "Turn Off". In memory only, never persisted. Display-only: views
+  pass sensitive strings through `redact(_:)` / `model.shown(profile)` (and `notify` masks notifications);
+  actions and prefs keep the real values. `Redactor` maps each real value to a stable fake for the session:
+  IPv4 → 10.x (private, nets keep the prefix) / RFC 5737 (public), IPv6 → 2001:db8::, MAC → 00:00:5e:00:53:xx,
+  domains → `<generic label or host-a>.example.{com,net,org}`, `/Users/<login>` → `/Users/me`; public
+  resolvers, loopback, 0/1, file names (`config.env`) and reverse-DNS ids stay. Text fields that would show a
+  real value (Cisco host, gateway, ConfigField, tunnel domains) become read-only text, the split-rule edit button hides.
+  **New UI that shows a host, IP, path or server-derived text must go through `redact`.**
 - Debug parity check without UI: `make -C app status` (= `--dump-status`) vs
   `./main-vpn-manager.sh status`.
 - `NetService` clashes with Foundation's — the model type is `NetworkService`.
