@@ -36,7 +36,7 @@ final class Service: NSObject, HelperXPC {
         if let (op, lang) = decodeRequest(request) {
             result = HelperL10n.with(lang) {
                 // Підпис каже, *що* підключилося; Access — *хто* (власник / адміни / всі).
-                Access.gate(op, caller: caller) ?? Executor.execute(op, waitAuthCleanup: false, caller: caller)
+                Access.gate(op, caller: caller) ?? Executor.perform(op, waitAuthCleanup: false, caller: caller)
             }
         } else {
             result = .fail(L("unknown request (update the helper)"))
@@ -137,7 +137,7 @@ if args.count >= 3, args[1] == "--run-file" {
     try? FileManager.default.removeItem(atPath: path)
     let result: PrivResult
     if let data, let (op, lang) = decodeRequest(data) {
-        result = HelperL10n.with(lang) { Executor.execute(op, waitAuthCleanup: true, caller: caller) }
+        result = HelperL10n.with(lang) { Executor.perform(op, waitAuthCleanup: true, caller: caller) }
     } else {
         result = .fail(L("could not read the request"))
     }

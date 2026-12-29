@@ -61,8 +61,10 @@ public final class Actions: @unchecked Sendable {
     public func routeFixPlan(hosts: [String], lastGateway: String) async -> RouteFixPlan {
         var plan = RouteFixPlan()
         let rows = Parse.netstat(await Shell.run("/usr/sbin/netstat", ["-rn", "-f", "inet"]).out)
+        // Паралельно й з дедлайном: getaddrinfo через мовчазний DNS висить десятки секунд на кожен хост.
+        let ips = await Interfaces.resolveAll(hosts, timeout: 6)
         for h in hosts {
-            let ip = Interfaces.resolve(h) ?? h
+            let ip = ips[h] ?? h
             let t = RouteFixPlan.Target(host: h, ip: ip)
             if let tun = Parse.tunnelIface(for: ip, rows: rows) {
                 plan.viaTunnel.append((t, tun))
@@ -174,7 +176,8 @@ public final class Actions: @unchecked Sendable {
         let log = logPath.hasPrefix("/tmp/") ? logPath : "/tmp/openvpn-\(p.name).log"
         progress(String(localized: "TLS handshake", bundle: .module))
         let fail = try NSRegularExpression(pattern: Parse.ovpnFailPattern)
-        for _ in 0..<timeout {
+        let started = ProcessInfo.processInfo.systemUptime      // стінний час: читання логу теж рахується
+        while ProcessInfo.processInfo.systemUptime - started < Double(timeout) {
             do { try await Task.sleep(for: .seconds(1)) } catch {
                 // Скасовано (Cancel у вікні) — не лишати openvpn у retry-циклі.
                 if let pid = ovpnPid(p.name) { _ = await runner.run(.ovpnStop(pid: pid)) }
@@ -195,6 +198,8 @@ public final class Actions: @unchecked Sendable {
                 throw ActionError(lines.joined(separator: "\n"))
             }
         }
+        // Не піднявся вчасно — кажемо «невдача», тож процес не має піднятися згодом сам.
+        if let pid = ovpnPid(p.name) { _ = await runner.run(.ovpnStop(pid: pid)) }
         throw ActionError(String(localized: "the tunnel did not come up within \(timeout) s (log: \(log))", bundle: .module))
     }
 
@@ -210,7 +215,9 @@ public final class Actions: @unchecked Sendable {
 
     /// Процес уже завершився (сам упав / зупинили з CLI) — це не помилка відключення.
     public func ovpnDown(pid: Int32) async throws {
-        guard await Shell.run("/bin/ps", ["-p", String(pid)]).ok else { return }
+        // Без root kill(0) для живого root-процесу дає EPERM; «немає» — лише ESRCH. І це не команда,
+        // чий таймаут виглядав би як «процесу немає».
+        if kill(pid, 0) != 0, errno == ESRCH { return }
         _ = try await priv(.ovpnStop(pid: pid))
     }
 
@@ -221,9 +228,13 @@ public final class Actions: @unchecked Sendable {
         return rows.contains { $0.command == Paths.defguardBundleCLI }
     }
 
+    /// Стан NE-сесії; nil — такої сесії немає, `dgUnknown` — система не відповіла (це не «відключено»).
     public func dgSessionState(_ name: String) async -> String? {
-        Parse.ncList(await Shell.run("/usr/sbin/scutil", ["--nc", "list"]).out).first { $0.name == name }?.state
+        let r = await Shell.run("/usr/sbin/scutil", ["--nc", "list"], timeout: 4)
+        guard r.ok else { return Self.dgUnknown }
+        return Parse.ncList(r.out).first { $0.name == name }?.state
     }
+    static let dgUnknown = "unknown"
 
     /// Reasserting-и Defguard-сесій за останні `seconds` (системний лог, без sudo, ~1.5 с).
     public func dgReasserts(lastSeconds seconds: Int) async -> [String: [Date]] {
@@ -309,7 +320,8 @@ public final class Actions: @unchecked Sendable {
         if let cli = Paths.defguardCLI(cliPath) {
             var args = ["disconnect", name]
             if kind == "tunnel" { args.append("--tunnel") }
-            _ = await Shell.run(cli, args, timeout: 30)
+            // Після сну CLI може зависнути (протухла сесія) — недовго: scutil нижче надійніший.
+            _ = await Shell.run(cli, args, timeout: 12)
             if try await dgWaitDisconnected(name, seconds: 5) { return }
         }
         if let s = Parse.ncList(await Shell.run("/usr/sbin/scutil", ["--nc", "list"]).out).first(where: { $0.name == name }),
@@ -323,11 +335,12 @@ public final class Actions: @unchecked Sendable {
 
     /// Сесії немає або вона Disconnected — опитування кожні 0.5 с.
     private func dgWaitDisconnected(_ name: String, seconds: Int) async throws -> Bool {
-        for i in 0...(seconds * 2) {
+        let end = ProcessInfo.processInfo.systemUptime + Double(seconds)
+        while true {
             if await dgSessionState(name) ?? "Disconnected" == "Disconnected" { return true }
-            if i < seconds * 2 { try await Task.sleep(for: .milliseconds(500)) }
+            guard ProcessInfo.processInfo.systemUptime < end else { return false }
+            try await Task.sleep(for: .milliseconds(500))
         }
-        return false
     }
 
     // MARK: Cisco
@@ -408,7 +421,16 @@ public final class Actions: @unchecked Sendable {
     public func ciscoDisconnect() async throws {
         guard let cli = Shell.which(Paths.ciscoCLI) else { throw ActionError(String(localized: "Cisco CLI not found", bundle: .module)) }
         let r = await Shell.run(cli, ["disconnect"], timeout: 30)
-        if !r.ok { throw ActionError(r.out + r.err) }
+        // Код виходу CLI — не доказ: правда — запис агента в SCDynamicStore, а потім `state`.
+        let store = SystemStore()
+        if r.ok, store.ciscoInterface == nil { return }
+        let end = ProcessInfo.processInfo.systemUptime + 10
+        repeat {
+            if Parse.ciscoDisconnected(await Shell.run(cli, ["-s", "state"], timeout: 6).out) { return }
+            try await Task.sleep(for: .milliseconds(500))
+        } while ProcessInfo.processInfo.systemUptime < end
+        let why = (r.out + r.err).trimmingCharacters(in: .whitespacesAndNewlines)
+        throw ActionError(String(localized: "Cisco did not confirm the disconnect", bundle: .module) + (r.ok || why.isEmpty ? "" : ":\n" + why))
     }
 
     // MARK: DNS
@@ -544,9 +566,10 @@ public final class Actions: @unchecked Sendable {
     /// net_iface_online: ping через інтерфейс, фолбек HTTP (ICMP подекуди ріжуть).
     public func ifaceOnline(_ dev: String) async -> Bool {
         guard !dev.isEmpty else { return false }
-        for t in ["1.1.1.1", "8.8.8.8"] where await Shell.run("/sbin/ping", ["-c1", "-W", "1200", "-b", dev, t], timeout: 4).ok {
-            return true
-        }
+        async let a = Shell.run("/sbin/ping", ["-c1", "-W", "1200", "-b", dev, "1.1.1.1"], timeout: 3)
+        async let b = Shell.run("/sbin/ping", ["-c1", "-W", "1200", "-b", dev, "8.8.8.8"], timeout: 3)
+        let (ra, rb) = await (a, b)
+        if ra.ok || rb.ok { return true }
         return await Shell.run("/usr/bin/curl", ["-sfm", "3", "--interface", dev, "http://captive.apple.com/hotspot-detect.html"], timeout: 5).ok
     }
 

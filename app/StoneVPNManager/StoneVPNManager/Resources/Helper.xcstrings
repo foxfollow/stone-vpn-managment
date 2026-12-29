@@ -1,6 +1,17 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ did not finish in time and was stopped — check the connection state" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ не завершився вчасно, його зупинено — перевір стан з'єднання"
+          }
+        }
+      }
+    },
     "%@ is connected — disconnect it first" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -173,6 +184,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "PID %@ — не openvpn"
+          }
+        }
+      }
+    },
+    "PID %@ is still running" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PID %@ досі працює"
           }
         }
       }
@@ -602,6 +624,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "потрібен повний список сервісів"
+          }
+        }
+      }
+    },
+    "the helper is busy with another action — try again" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "helper зайнятий іншою дією — спробуй ще раз"
+          }
+        }
+      }
+    },
+    "the original proxy settings could not be restored yet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "початкові налаштування проксі ще не вдалося повернути"
           }
         }
       }

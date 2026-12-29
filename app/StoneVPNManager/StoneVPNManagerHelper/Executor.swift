@@ -12,6 +12,33 @@ enum Executor {
     static let wgDirs = WGPaths.dirs
     static let wgRun = "/var/run/wireguard"
 
+    // ── Межа часу ──────────────────────────────────────────────────────────
+    private static let deadlineKey = "StoneVPNHelperDeadline"
+    private static let mutations = NSLock()
+
+    /// Точка входу: `execute` у межах бюджету дії (PrivOp.budget), спільного для всіх її команд.
+    /// Мережеві зміни (DNS, маршрути, PAC, тунелі) — по одній: кожне XPC-з'єднання має власну чергу,
+    /// тож без цього фоновий ремонт DNS накладався б на wg-quick користувача. Читання не чекають.
+    static func perform(_ op: PrivOp, waitAuthCleanup: Bool, caller: uid_t?) -> PrivResult {
+        if !op.isReadOnly {
+            guard mutations.lock(before: Date().addingTimeInterval(PrivOp.queueWait)) else {
+                return .fail(L("the helper is busy with another action — try again"))
+            }
+        }
+        defer { if !op.isReadOnly { mutations.unlock() } }
+        // Executor синхронний на потоці виклику — дедлайн там само, де й мова (HelperL10n).
+        let dict = Thread.current.threadDictionary
+        dict[deadlineKey] = ProcessInfo.processInfo.systemUptime + op.budget
+        defer { dict[deadlineKey] = nil }
+        return execute(op, waitAuthCleanup: waitAuthCleanup, caller: caller)
+    }
+
+    /// Скільки лишилось від бюджету (≥ 1 с: остання команда має шанс, а прострочена не висить).
+    private static var remaining: TimeInterval {
+        guard let d = Thread.current.threadDictionary[deadlineKey] as? TimeInterval else { return 30 }
+        return max(1, d - ProcessInfo.processInfo.systemUptime)
+    }
+
     /// `waitAuthCleanup`: у CLI-режимі (одноразовий запуск через osascript) процес
     /// не живе далі, тож тимчасовий auth-файл прибираємо синхронно.
     /// `caller` — uid того, хто надіслав запит (XPC peer / власник файлу запиту); nil = невідомо.
@@ -48,7 +75,9 @@ enum Executor {
         case .wgDelete(let path):
             let c: WGConfHandle
             switch WGConfGuard.open(path, caller: caller) { case .success(let h): c = h; case .failure(let e): return .fail(L(e.text)) }
-            if FileManager.default.fileExists(atPath: "\(wgRun)/\(c.name).name") { return .fail(L("\(c.name) is connected — disconnect it first")) }
+            // Як у самому wg-quick: живий — це .name *і* .sock; .name без сокета лишає аварійно вбитий wireguard-go.
+            if let ifc = try? String(contentsOfFile: "\(wgRun)/\(c.name).name", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+               FileManager.default.fileExists(atPath: "\(wgRun)/\(ifc).sock") { return .fail(L("\(c.name) is connected — disconnect it first")) }
             if case .failure(let e) = c.delete() { return .fail(L("not deleted: \(L(e.text))")) }
             return PrivResult(ok: true, output: L("deleted \(c.path)"))
         case .wgRuntime:
@@ -92,9 +121,7 @@ enum Executor {
             if processAlive(pid) {
                 guard processComm(pid).hasSuffix("openvpn") else { return .fail(L("PID \(String(pid)) is not openvpn")) }
                 kill(pid, SIGTERM)
-                for _ in 0..<10 where processAlive(pid) { sleep(1) }
-                // ps -p, не kill -0: для root тут різниці нема, але тримаємо одну ідіому.
-                if processAlive(pid) { kill(pid, SIGKILL) }
+                guard waitGone(pid, term: 10) else { return .fail(L("PID \(String(pid)) is still running")) }
             }
             for f in (try? FileManager.default.contentsOfDirectory(atPath: "/tmp")) ?? [] where f.hasPrefix("openvpn") && f.hasSuffix(".pid") {
                 let pf = "/tmp/\(f)"
@@ -216,8 +243,7 @@ enum Executor {
                 return .fail(L("PID \(String(pid)) is not a VPN tunnel process"))
             }
             kill(pid, SIGTERM)
-            sleep(2)
-            if processAlive(pid) { kill(pid, SIGKILL) }
+            guard waitGone(pid, term: 2) else { return .fail(L("PID \(String(pid)) is still running")) }
             return PrivResult(ok: true, output: L("PID \(String(pid)) stopped"))
         }
     }
@@ -280,21 +306,24 @@ enum Executor {
         return true
     }
 
-    /// Повернути один запис із резервної копії.
-    static func restoreProxies(_ store: SCDynamicStore, key: String, original: [String: Any]) {
+    /// Повернути один запис із резервної копії. false — networksetup не впорався (таймаут): копію
+    /// треба лишити для наступної спроби, інакше оригінал проксі користувача втрачено.
+    static func restoreProxies(_ store: SCDynamicStore, key: String, original: [String: Any]) -> Bool {
         if key.hasPrefix("Setup:") {
             let svc = String(key.dropFirst(6))
-            guard networkServices().contains(svc) else { return }
-            if let u = original["URL"] as? String, !u.isEmpty, !ProxyPAC.isOurs(u) {
-                _ = run("/usr/sbin/networksetup", ["-setautoproxyurl", svc, u])
-            }
-            _ = run("/usr/sbin/networksetup", ["-setautoproxystate", svc, (original["Enabled"] as? Bool) == true ? "on" : "off"])
+            let services = networkServices()
+            guard !services.isEmpty else { return false }          // список не отримано
+            guard services.contains(svc) else { return true }      // сервісу вже немає — повертати нікуди
+            if let u = original["URL"] as? String, !u.isEmpty, !ProxyPAC.isOurs(u),
+               !run("/usr/sbin/networksetup", ["-setautoproxyurl", svc, u]).ok { return false }
+            return run("/usr/sbin/networksetup", ["-setautoproxystate", svc, (original["Enabled"] as? Bool) == true ? "on" : "off"]).ok
         } else if original[ProxyPAC.absentMarker] != nil {
             SCDynamicStoreRemoveValue(store, key as CFString)
         } else if SCDynamicStoreCopyValue(store, key as CFString) != nil {
             // Сервіс ще живий — повернути оригінал; зниклому не створювати запис наново.
             SCDynamicStoreSetValue(store, key as CFString, ProxyPAC.strippingOurs(original) as CFDictionary)
         }
+        return true
     }
 
     /// Наш PAC, що лишився без копії (файл втрачено, стара збірка) — вимкнути і в State, і в Setup.
@@ -315,10 +344,10 @@ enum Executor {
         guard let store = proxyStore() else { return .fail(L("SCDynamicStore unavailable")) }
         var backup = loadProxyBackup()
         guard let url else {
-            for (k, orig) in backup { restoreProxies(store, key: k, original: orig) }
-            backup = [:]
+            backup = backup.filter { k, orig in !restoreProxies(store, key: k, original: orig) }
             saveProxyBackup(backup, store)
             sweepOurPAC(store)
+            guard backup.isEmpty else { return .fail(L("the original proxy settings could not be restored yet")) }
             return PrivResult(ok: true, output: L("system proxy restored"))
         }
         guard let primary = (SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any])?["PrimaryService"] as? String,
@@ -329,7 +358,7 @@ enum Executor {
         // 1) State-запис первинного сервісу (configd бере його, якщо він є — NE/IKEv2 VPN).
         let stateKey = "State:/Network/Service/\(primary)/Proxies"
         for (k, orig) in backup where k != stateKey && !k.hasPrefix("Setup:") {
-            restoreProxies(store, key: k, original: orig)          // первинний змінився — старому повернути
+            _ = restoreProxies(store, key: k, original: orig)      // первинний змінився — старому повернути
             backup[k] = nil
         }
         let cur = SCDynamicStoreCopyValue(store, stateKey as CFString) as? [String: Any]
@@ -517,7 +546,16 @@ enum Executor {
 
     static func firstExecutable(_ c: [String]) -> String? { c.first { FileManager.default.isExecutableFile(atPath: $0) } }
 
-    static func processAlive(_ pid: Int32) -> Bool { run("/bin/ps", ["-p", String(pid)]).ok }
+    /// Helper — root, тож kill(0) каже правду (EPERM неможливий), і це не команда, що може не відповісти.
+    static func processAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
+    /// Після SIGTERM: чекати до `term` секунд, далі SIGKILL і ще до 2 с. true — процесу справді немає.
+    static func waitGone(_ pid: Int32, term: Int) -> Bool {
+        for _ in 0..<(term * 5) where processAlive(pid) { usleep(200_000) }
+        guard processAlive(pid) else { return true }
+        kill(pid, SIGKILL)
+        for _ in 0..<10 where processAlive(pid) { usleep(200_000) }
+        return !processAlive(pid)
+    }
     static func processComm(_ pid: Int32) -> String {
         run("/bin/ps", ["-p", String(pid), "-o", "comm="]).output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -525,26 +563,19 @@ enum Executor {
         run("/bin/ps", ["-p", String(pid), "-ww", "-o", "command="]).output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Кожна команда — у межах залишку бюджету дії. wg-quick на SIGTERM прибирає за собою (trap), тому
+    /// до SIGKILL йому дається 5 с.
     @discardableResult
     static func run(_ exe: String, _ args: [String], stdin: String? = nil) -> PrivResult {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: exe)
-        p.arguments = args
-        p.environment = env
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = out
-        let inPipe = Pipe()
-        p.standardInput = stdin == nil ? FileHandle.nullDevice : inPipe
-        do { try p.run() } catch { return .fail("\(exe): \(error.localizedDescription)") }
-        if let stdin {
-            signal(SIGPIPE, SIG_IGN)
-            try? inPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
-            try? inPipe.fileHandleForWriting.close()
+        let limit = remaining
+        let r = BoundedProcess.run(exe, args, env: env, stdin: stdin, mergeStderr: true, timeout: limit, grace: 5)
+        let s = String(decoding: r.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        switch r.end {
+        case .launchFailed(let e): return .fail("\(exe): \(e)")
+        case .timedOut, .cancelled:
+            let note = L("\((exe as NSString).lastPathComponent) did not finish in time and was stopped — check the connection state")
+            return .fail(s.isEmpty ? note : note + "\n" + s)
+        case .exited: return PrivResult(ok: r.status == 0, output: s)
         }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        let s = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return PrivResult(ok: p.terminationStatus == 0, output: s)
     }
 }

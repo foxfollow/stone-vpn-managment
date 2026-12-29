@@ -336,6 +336,13 @@ public enum Parse {
         return nil
     }
 
+    /// `vpn -s state` справді відповів про стан (а не впав, не достукався до агента чи обірваний таймаутом).
+    public static func ciscoAnswered(_ s: String) -> Bool { s.contains("state: ") }
+    /// Сесії немає напевно.
+    public static func ciscoDisconnected(_ s: String) -> Bool {
+        ciscoConnectedHost(s) == nil && s.contains("state: Disconnected")
+    }
+
     public static func ciscoHosts(_ s: String) -> [String] {
         var inHosts = false
         var out: [String] = []
