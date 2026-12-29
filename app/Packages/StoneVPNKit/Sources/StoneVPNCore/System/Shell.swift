@@ -1,13 +1,16 @@
 import Foundation
+import StoneVPNShared
 
 public struct ShellResult: Sendable {
     public var status: Int32
     public var out: String
     public var err: String
-    public var ok: Bool { status == 0 }
+    /// Команду зупинено за таймаутом: `out` неповний, а відсутність чогось у ньому нічого не доводить.
+    public var timedOut = false
+    public var ok: Bool { status == 0 && !timedOut }
 }
 
-/// Запуск зовнішніх команд без шелу (argv напряму) з таймаутом.
+/// Запуск зовнішніх команд без шелу (argv напряму) з таймаутом (межу гарантує BoundedProcess).
 public enum Shell {
     public static let path = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -23,67 +26,35 @@ public enum Shell {
     /// Лише для дій користувача, які він може скасувати: звичайний `run` не обривають,
     /// щоб скасований debounce не лишав знімок стану напівзібраним.
     public static func runCancellable(_ exe: String, _ args: [String] = [], timeout: TimeInterval = 15) async -> ShellResult {
-        final class Box: @unchecked Sendable {
-            let lock = NSLock()
-            var proc: Process?
-            var cancelled = false
-            func kill() {
-                lock.lock(); let p = proc; cancelled = true; lock.unlock()
-                guard let p, p.isRunning else { return }
-                p.terminate()
-                DispatchQueue.global().asyncAfter(deadline: .now() + 2) { if p.isRunning { Darwin.kill(p.processIdentifier, SIGKILL) } }
-            }
-            func started(_ p: Process) {
-                lock.lock(); proc = p; let c = cancelled; lock.unlock()
-                if c { kill() }
-            }
-        }
-        let box = Box()
+        let cancel = ProcessCancel()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { cont in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    cont.resume(returning: runSync(exe, args, stdin: nil, timeout: timeout, started: box.started))
+                    cont.resume(returning: runSync(exe, args, timeout: timeout, cancel: cancel))
                 }
             }
-        } onCancel: { box.kill() }
+        } onCancel: { cancel.set() }
     }
 
     public static func runSync(_ exe: String, _ args: [String] = [], stdin: String? = nil, timeout: TimeInterval = 15,
-                               started: ((Process) -> Void)? = nil) -> ShellResult {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: exe)
-        p.arguments = args
+                               cancel: ProcessCancel? = nil) -> ShellResult {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = path
         env["LC_ALL"] = "en_US.UTF-8"     // стабільний англійський вивід утиліт для парсерів
-        p.environment = env
-        let out = Pipe(), err = Pipe(), inp = Pipe()
-        p.standardOutput = out
-        p.standardError = err
-        p.standardInput = stdin == nil ? FileHandle.nullDevice : inp
-        do { try p.run() } catch {
-            return ShellResult(status: -1, out: "", err: error.localizedDescription)
+        let r = BoundedProcess.run(exe, args, env: env, stdin: stdin, timeout: timeout, cancel: cancel)
+        var res = ShellResult(status: r.status, out: String(decoding: r.out, as: UTF8.self), err: String(decoding: r.err, as: UTF8.self))
+        switch r.end {
+        case .exited: break
+        case .launchFailed(let e): res.status = -1; res.err = e
+        case .cancelled: if res.status == 0 { res.status = -1 }
+        case .timedOut:
+            res.timedOut = true
+            if res.status == 0 { res.status = -1 }
+            let name = (exe as NSString).lastPathComponent
+            let note = String(localized: "\(name) did not respond within \(Int(timeout)) s", bundle: .module)
+            res.err += (res.err.isEmpty || res.err.hasSuffix("\n") ? "" : "\n") + note
         }
-        started?(p)
-        if let stdin {
-            signal(SIGPIPE, SIG_IGN)
-            try? inp.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
-            try? inp.fileHandleForWriting.close()
-        }
-        let timer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
-        // Читати обидва потоки паралельно — інакше великий stderr заблокує процес.
-        var errData = Data()
-        let g = DispatchGroup()
-        g.enter()
-        DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); g.leave() }
-        let outData = out.fileHandleForReading.readDataToEndOfFile()
-        g.wait()
-        p.waitUntilExit()
-        timer.cancel()
-        return ShellResult(status: p.terminationStatus,
-                           out: String(decoding: outData, as: UTF8.self),
-                           err: String(decoding: errData, as: UTF8.self))
+        return res
     }
 
     public static func which(_ candidates: [String]) -> String? {

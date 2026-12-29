@@ -142,10 +142,15 @@ struct ConfigField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            TextField(label, text: $text, prompt: Text(prompt))
-                .focused($focused)
-                .onSubmit(commit)
-                .onChange(of: focused) { if !focused { commit() } }
+            if incognito {
+                // Інкогніто: лише підмінене значення, без редагування (поле показало б справжнє).
+                LabeledContent(label) { Text(verbatim: redact(value).ifEmpty("—")).foregroundStyle(.secondary) }
+            } else {
+                TextField(label, text: $text, prompt: Text(prompt))
+                    .focused($focused)
+                    .onSubmit(commit)
+                    .onChange(of: focused) { if !focused { commit() } }
+            }
             if let hint { Text(hint).font(.system(size: 11)).foregroundStyle(.secondary) }
         }
         .onAppear { text = value }

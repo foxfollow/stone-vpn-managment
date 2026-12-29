@@ -37,6 +37,8 @@ struct PopoverView: View {
             model.openWindowAction = openWindow
             model.popoverOpen = true
             screenHeight = Self.currentScreenHeight()
+            // Option-клік по іконці перемикає інкогніто (MenuBarExtra не дає сам клік — лише модифікатори).
+            if Incognito.optionHeld { withAnimation(.snappy(duration: 0.2)) { Incognito.shared.toggle() } }
             Task { await model.refresh() }
         }
         .onDisappear { model.popoverOpen = false }
@@ -58,9 +60,10 @@ struct PopoverView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if incognito { incognitoStrip }
             HStack(spacing: 10) {
                 Circle().fill(toneColor).frame(width: 10, height: 10)
-                Text(model.headline).font(.system(size: 15, weight: .semibold))
+                Text(redact(model.headline)).font(.system(size: 15, weight: .semibold))
                 Spacer()
                 Button { Task { await model.refresh(forceSlow: true) } } label: {
                     Image(systemName: "arrow.clockwise").frame(width: 28, height: 28)
@@ -68,6 +71,7 @@ struct PopoverView: View {
                 .buttonStyle(.borderless)
                 .help("Refresh")
                 Button {
+                    guard !TestMode.on else { return }
                     NSApp.activate()
                     openSettings()
                 } label: {
@@ -79,18 +83,37 @@ struct PopoverView: View {
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 5) {
                 GridRow {
                     Text("Network").foregroundStyle(.secondary)
-                    Text(netLine).lineLimit(1).truncationMode(.middle)
+                    Text(redact(netLine)).lineLimit(1).truncationMode(.middle)
                     stateTag(netState.0, netState.1)
                 }
                 GridRow {
                     Text("DNS").foregroundStyle(.secondary)
-                    Mono(model.snap.network.dnsServers.isEmpty ? "—" : model.snap.network.dnsServers.joined(separator: "  "))
+                    Mono(model.snap.network.dnsServers.isEmpty ? "—" : redact(model.snap.network.dnsServers.joined(separator: "  ")))
                         .lineLimit(1).truncationMode(.tail)
                     stateTag(dnsState.0, dnsState.1)
                 }
             }
             .font(.system(size: 12))
         }
+    }
+
+    /// Нагадування, що на екрані підмінені адреси, і спосіб вийти без Option.
+    private var incognitoStrip: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "theatermasks.fill")
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Incognito mode is on").font(.system(size: 12, weight: .semibold))
+                Text("Domains and IP addresses are replaced with placeholders. Option-click the icon to turn it off.")
+                    .font(.system(size: 10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Button("Turn Off") { withAnimation(.snappy(duration: 0.2)) { Incognito.shared.setOn(false) } }
+                .buttonStyle(.bordered).controlSize(.small)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(Color.indigo.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .foregroundStyle(.indigo)
+        .accessibilityElement(children: .combine)
     }
 
     private var toneColor: Color {
@@ -198,7 +221,7 @@ struct PopoverView: View {
         }
         if let t = model.toast {
             HStack(alignment: .top) {
-                Text(t).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(redact(t)).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button { model.toast = nil } label: { Image(systemName: "xmark").font(.system(size: 10)) }.buttonStyle(.borderless)
             }
@@ -275,10 +298,10 @@ struct Banner: View {
     var body: some View {
         HStack(spacing: 10) {
             // Колір банера — лише тексту: на кнопках він давав жовте на жовтому.
-            Text(text).font(.system(size: 12)).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
+            Text(redact(text)).font(.system(size: 12)).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 4) {
-                Button(action: perform) { Text(action).foregroundStyle(onTint) }
+                Button(action: perform) { Text(redact(action)).foregroundStyle(onTint) }
                     .buttonStyle(.borderedProminent).tint(color).controlSize(.small)
                 if let sec = secondary { Button(sec.0, action: sec.1).buttonStyle(.bordered).controlSize(.small) }
             }
@@ -314,7 +337,7 @@ struct ToolRow<Content: View>: View {
                         .font(.system(size: 10, weight: .bold))
                         .rotationEffect(.degrees(open == id ? 90 : 0))
                     Text(title).fontWeight(.semibold).frame(width: 62, alignment: .leading)
-                    Text(summary).font(.system(size: 11.5)).foregroundStyle(summaryColor).lineLimit(1).truncationMode(.tail)
+                    Text(redact(summary)).font(.system(size: 11.5)).foregroundStyle(summaryColor).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 12)

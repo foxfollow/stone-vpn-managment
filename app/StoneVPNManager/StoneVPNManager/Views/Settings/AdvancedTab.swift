@@ -23,7 +23,7 @@ struct AdvancedTab: View {
                         .onSubmit { model.prefs.repoPath = path; model.reloadConfig() }
                 }
                 LabeledContent(model.config.sharedWithCLI ? "Repository" : "App Folder") {
-                    Text(model.config.repo?.path ?? "—").font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled)
+                    Text(redact(model.config.repo?.path ?? "—")).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled)
                 }
                 .settingsAnchor("advanced.repoPath")
                 Group {

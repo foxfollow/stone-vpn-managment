@@ -50,8 +50,8 @@ env:
   CASK_PATH: Casks/stone-vpn-manager.rb
   # sign_update reads the private key: keep the checksum pinned and update both
   # together (same version as Package.resolved).
-  SPARKLE_VERSION: "2.10.1"
-  SPARKLE_SHA256: "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
+  SPARKLE_VERSION: "2.11.1"
+  SPARKLE_SHA256: "d1ab0b72bb04127d1bc3c530a65521a69399149c772d18937e4b5a18a73ade98"
 
 jobs:
   release:

@@ -48,6 +48,7 @@ final class HelperClient: PrivilegedRunner, PrivilegedReader, @unchecked Sendabl
     }
 
     func register() throws {
+        if TestMode.on { throw ActionError(TestMode.refusal) }
         try service.register()
         UserDefaults.standard.set(Self.cdhash(atPath: helperPath), forKey: Self.registeredHashKey)
         wanted = true
@@ -55,17 +56,20 @@ final class HelperClient: PrivilegedRunner, PrivilegedReader, @unchecked Sendabl
 
     /// «Remove» у налаштуваннях: більше не ставити самому.
     func remove() async throws {
+        if TestMode.on { throw ActionError(TestMode.refusal) }
         wanted = false
         try await unregister()
     }
 
     func unregister() async throws {
+        if TestMode.on { throw ActionError(TestMode.refusal) }
         try await service.unregister()
         UserDefaults.standard.removeObject(forKey: Self.registeredHashKey)
     }
 
     /// Перереєструвати демона з бінарником цього бандла (без пароля, якщо його вже схвалено).
     func reinstall() async throws {
+        if TestMode.on { throw ActionError(TestMode.refusal) }
         if service.status != .notRegistered {
             try? await service.unregister()
             // BTM ще прибирає стару реєстрацію: register одразу після unregister падає з
@@ -94,23 +98,48 @@ final class HelperClient: PrivilegedRunner, PrivilegedReader, @unchecked Sendabl
     // MARK: PrivilegedRunner / Reader
 
     func run(_ op: PrivOp) async -> PrivResult {
+        if TestMode.on, !op.isReadOnly { return .fail(TestMode.refusal) }
         if isEnabled {
-            if let r = await xpc(op) {
+            switch await xpc(op) {
+            case .reply(let r):
                 guard r.denied == true else { return r }
                 lock.withLock { denied = true }       // не наш демон — пароль адміністратора
-            } else {
+            case .unreachable:
                 onUnreachable?()
+            case .timedOut:
+                // Демон прийняв дію, але мовчить: вона могла виконатись. Повторювати її з паролем не можна.
+                onUnreachable?()
+                return Self.unknownResult(op)
             }
         }
         return await viaAppleScript(op)
     }
 
+    /// Фонове: без пароля. Після таймауту 30 с не чекаємо знову — інакше кожен знімок стану висів би
+    /// на демоні, що не відповідає (дії користувача через `run` пробують завжди).
     func readIfAvailable(_ op: PrivOp) async -> PrivResult? {
-        guard isEnabled else { return nil }
-        let r = await xpc(op)
-        if r == nil { onUnreachable?() }
-        if r?.denied == true { lock.withLock { denied = true }; return nil }
-        return r
+        if TestMode.on, !op.isReadOnly { return .fail(TestMode.refusal) }
+        guard isEnabled, lock.withLock({ ProcessInfo.processInfo.systemUptime >= silentUntil }) else { return nil }
+        switch await xpc(op) {
+        case .reply(let r):
+            if r.denied == true { lock.withLock { denied = true }; return nil }
+            return r
+        case .unreachable:
+            onUnreachable?()
+            return nil
+        case .timedOut:
+            lock.withLock { silentUntil = ProcessInfo.processInfo.systemUptime + 30 }
+            onUnreachable?()
+            return op.isReadOnly ? nil : Self.unknownResult(op)
+        }
+    }
+    private var silentUntil: TimeInterval = 0
+
+    /// Після сну попереднє мовчання демона нічого не значить.
+    func forgetSilence() { lock.withLock { silentUntil = 0 } }
+
+    private static func unknownResult(_ op: PrivOp) -> PrivResult {
+        .fail(String(localized: "the helper did not answer within \(Int(op.replyDeadline)) s, so the result is unknown — check the connection state before trying again"))
     }
 
     /// Хто власник демона і чи можна цьому користувачу (v7+). Оновлює `isEnabled`.
@@ -119,7 +148,7 @@ final class HelperClient: PrivilegedRunner, PrivilegedReader, @unchecked Sendabl
             lock.withLock { denied = false }          // старий демон про доступ не знає
             return nil
         }
-        guard let r = await xpc(.accessInfo), r.ok,
+        guard case .reply(let r) = await xpc(.accessInfo), r.ok,
               let info = try? JSONDecoder().decode(HelperAccessInfo.self, from: Data(r.output.utf8)) else { return nil }
         lock.withLock { denied = !info.callerAllowed }
         return info
@@ -127,27 +156,35 @@ final class HelperClient: PrivilegedRunner, PrivilegedReader, @unchecked Sendabl
 
     /// Власник — через демон; інший користувач — з паролем адміністратора.
     func setAccessPolicy(_ p: HelperAccessPolicy) async -> PrivResult {
+        if TestMode.on { return .fail(TestMode.refusal) }
         guard service.status == .enabled else { return .fail(String(localized: "the helper is not installed")) }
-        if let r = await xpc(.accessSetPolicy(policy: p)), r.denied != true { return r }
+        switch await xpc(.accessSetPolicy(policy: p)) {
+        case .reply(let r) where r.denied != true: return r
+        case .timedOut: return Self.unknownResult(.accessSetPolicy(policy: p))
+        default: break
+        }
         return await viaAppleScript(.accessSetPolicy(policy: p))
     }
 
     /// Стати власником демона: лише з паролем адміністратора (XPC це завжди відхиляє).
     func claimAccess() async -> PrivResult {
-        await viaAppleScript(.accessClaim)
+        if TestMode.on { return .fail(TestMode.refusal) }
+        return await viaAppleScript(.accessClaim)
     }
 
     func version() async -> Int? {
         guard service.status == .enabled else { return nil }
-        let v: Int? = await withCheckedContinuation { cont in
-            let once = Once()
-            let c = connection()
-            let proxy = c.remoteObjectProxyWithErrorHandler { _ in once.run { cont.resume(returning: nil) } } as? HelperXPC
-            guard let proxy else { once.run { cont.resume(returning: nil) }; return }
-            proxy.version { v in once.run { cont.resume(returning: v) }; c.invalidate() }
-        }
+        var v = await askVersion()
+        // Одразу після сну чи старту launchd може піднімати демона довше: один повтор, перш ніж казати «не відповідає».
+        if v == nil { v = await askVersion() }
         lock.withLock { daemonVersion = v }
         return v
+    }
+
+    private func askVersion() async -> Int? {
+        let r: XPCReply<Int> = await call(deadline: 5) { proxy, reply in proxy.version { reply($0) } }
+        if case .reply(let v) = r { return v }
+        return nil
     }
 
     /// Запит мовою інтерфейсу: helper (root, мова системи) відповідає нею ж. Демону до v6 —
@@ -169,19 +206,44 @@ final class HelperClient: PrivilegedRunner, PrivilegedReader, @unchecked Sendabl
         return c
     }
 
-    private func xpc(_ op: PrivOp) async -> PrivResult? {
-        let envelope = (lock.withLock { daemonVersion } ?? 0) >= 6
-        guard let data = encode(op, envelope: envelope) else { return nil }
-        return await withCheckedContinuation { cont in
+    enum XPCReply<T: Sendable>: Sendable {
+        case reply(T)
+        /// З'єднання не встановлено або обірвано.
+        case unreachable
+        /// Запит прийнято, відповіді немає — чи виконано дію, невідомо.
+        case timedOut
+    }
+
+    /// Один запит на окремому з'єднанні: рівно одна відповідь — reply, помилка або дедлайн (запізніла
+    /// відповідь відкидається). Дедлайн — uptime: сон Mac не рахується.
+    private func call<T: Sendable>(deadline: TimeInterval,
+                                   _ body: (HelperXPC, @escaping @Sendable (T?) -> Void) -> Void) async -> XPCReply<T> {
+        await withCheckedContinuation { cont in
             let once = Once()
-            let c = connection()
-            let proxy = c.remoteObjectProxyWithErrorHandler { _ in once.run { cont.resume(returning: nil) } } as? HelperXPC
-            guard let proxy else { once.run { cont.resume(returning: nil) }; return }
-            proxy.run(data) { reply in
-                once.run { cont.resume(returning: try? JSONDecoder().decode(PrivResult.self, from: reply)) }
-                c.invalidate()
+            nonisolated(unsafe) let c = connection()      // NSXPCConnection потокобезпечний
+            let finish: @Sendable (XPCReply<T>) -> Void = { r in
+                once.run { cont.resume(returning: r); c.invalidate() }
             }
+            guard let proxy = c.remoteObjectProxyWithErrorHandler({ _ in finish(.unreachable) }) as? HelperXPC else {
+                finish(.unreachable); return
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + deadline) { finish(.timedOut) }
+            body(proxy) { v in finish(v.map { .reply($0) } ?? .unreachable) }
         }
+    }
+
+    private func xpc(_ op: PrivOp) async -> XPCReply<PrivResult> {
+        let envelope = (lock.withLock { daemonVersion } ?? 0) >= 6
+        guard let data = encode(op, envelope: envelope) else { return .unreachable }
+        let r: XPCReply<PrivResult> = await call(deadline: op.replyDeadline) { proxy, reply in
+            proxy.run(data) { reply(try? JSONDecoder().decode(PrivResult.self, from: $0)) }
+        }
+        switch r {
+        case .reply: break
+        case .unreachable: Log.helper.error("\(op.kind, privacy: .public): helper unreachable")
+        case .timedOut: Log.helper.error("\(op.kind, privacy: .public): no reply in \(Int(op.replyDeadline)) s")
+        }
+        return r
     }
 
     // MARK: fallback
@@ -198,6 +260,8 @@ final class HelperClient: PrivilegedRunner, PrivilegedReader, @unchecked Sendabl
         let script = "do shell script \"\(asq(cmd))\" with prompt \"\(asq(prompt))\" with administrator privileges"
         let r = await Shell.run("/usr/bin/osascript", ["-e", script], timeout: 180)
         if let res = try? JSONDecoder().decode(PrivResult.self, from: Data(r.out.utf8)) { return res }
+        // Пароль могли ввести, і дія могла виконатись — просто відповідь не дочекались.
+        if r.timedOut { return .fail(String(localized: "the action did not finish within 180 s, so the result is unknown — check the connection state before trying again")) }
         if r.err.contains("-128") { return .fail(String(localized: "cancelled")) }
         return .fail(r.err.isEmpty ? String(localized: "the helper did not respond") : r.err)
     }

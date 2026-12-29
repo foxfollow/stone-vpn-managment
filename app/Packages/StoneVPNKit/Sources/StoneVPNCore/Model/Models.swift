@@ -84,6 +84,9 @@ public struct Session: Identifiable, Hashable, Sendable {
     public var dnsServers: [String] = []
     /// Маршрути, які оголосила NE-сесія (Defguard: IPv4 AdditionalRoutes), "a.b.c.d/plen".
     public var declaredRoutes: [String] = []
+    /// Клієнт VPN не відповів на запит стану: це останній відомий стан, а не підтверджений.
+    /// `state` навмисно не змінюється — мовчання CLI не означає, що тунель упав.
+    public var unconfirmed = false
 
     public var profileKey: String? { backend.map { "\($0.rawValue):\(name)" } }
     public var id: String { profileKey ?? "foreign:\(name):\(iface ?? "")" }

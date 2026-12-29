@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ did not respond within %lld s" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ не відповів за %2$lld с"
+          }
+        }
+      }
+    },
     "%@ doesn't look like <%@> content" : {
       "localizations" : {
         "uk" : {
@@ -112,6 +122,16 @@
         }
       }
     },
+    "Cisco did not confirm the disconnect" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cisco не підтвердив відключення"
+          }
+        }
+      }
+    },
     "Cisco Secure Client is updating itself because the server requires it. Wait until the installer window closes, then connect again." : {
       "localizations" : {
         "uk" : {
@@ -198,6 +218,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Група: (за замовчуванням)"
+          }
+        }
+      }
+    },
+    "interface %@ is gone" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "інтерфейс %@ зник"
           }
         }
       }

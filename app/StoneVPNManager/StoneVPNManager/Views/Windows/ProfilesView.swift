@@ -36,7 +36,7 @@ struct ProfilesView: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 210)
         } content: {
             let items = model.items(for: model.profilesBackend).filter {
-                search.isEmpty || model.prefs.display($0.profile).localizedCaseInsensitiveContains(search) || ($0.profile.endpoint ?? "").localizedCaseInsensitiveContains(search)
+                search.isEmpty || model.shown($0.profile).localizedCaseInsensitiveContains(search) || ($0.profile.endpoint ?? "").localizedCaseInsensitiveContains(search)
             }
             List(selection: $model.profilesSelection) {
                 ForEach(items) { it in
@@ -46,14 +46,14 @@ struct ProfilesView: View {
                             .frame(width: 8, height: 8)
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 5) {
-                                Text(model.prefs.display(it.profile)).fontWeight(.medium)
+                                Text(model.shown(it.profile)).fontWeight(.medium)
                                 if model.prefs.isFavorite(it.id) { Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(.yellow) }
                                 if model.prefs.lastProfile[it.profile.backend.rawValue] == it.id {
                                     Text("last used").font(.system(size: 9.5)).foregroundStyle(.secondary)
                                         .padding(.horizontal, 4).background(.quaternary, in: Capsule())
                                 }
                             }
-                            Mono(it.profile.endpoint ?? it.profile.name, size: 10.5).foregroundStyle(.secondary).lineLimit(1)
+                            Mono(redact(it.profile.endpoint ?? it.profile.name), size: 10.5).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                     .tag(it.id)
@@ -107,7 +107,7 @@ struct ProfilesView: View {
         .overlay(alignment: .bottom) {
             if let t = model.toast {
                 HStack(spacing: 8) {
-                    Text(t).font(.system(size: 12)).lineLimit(3)
+                    Text(redact(t)).font(.system(size: 12)).lineLimit(3)
                     Button { model.toast = nil } label: { Image(systemName: "xmark").font(.system(size: 10)) }.buttonStyle(.borderless)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
@@ -121,10 +121,10 @@ struct ProfilesView: View {
             Button("Cancel", role: .cancel) {}
         } message: { p in
             if p.backend == .openvpn {
-                let file = p.path.map { ($0 as NSString).lastPathComponent } ?? p.name
+                let file = redact(p.path.map { ($0 as NSString).lastPathComponent } ?? p.name)
                 Text("The file \(file) will go to the Trash (it can be restored). The profile's alias and settings will be forgotten.")
             } else {
-                let conf = p.path ?? p.name
+                let conf = redact(p.path ?? p.name)
                 Text("The config \(conf) will be deleted permanently (needs root — asks for a password if the helper isn't installed), together with its private key.")
             }
         }
@@ -145,7 +145,7 @@ struct ProfilesView: View {
     }
 
     private var deleteTitle: String {
-        pendingDelete.map { String(localized: "Delete “\(model.prefs.display($0))”?") } ?? ""
+        pendingDelete.map { String(localized: "Delete “\(model.shown($0))”?") } ?? ""
     }
 
     /// Керування конфігами/сертифікатами — інтерактивні CLI-скрипти репо в Terminal.
@@ -169,6 +169,7 @@ struct ProfilesView: View {
 
 /// Діалог вибору файлу (.ovpn або будь-який — для PEM).
 @MainActor func pickFile(ovpn: Bool, title: String) -> URL? {
+    guard !TestMode.on else { return nil }
     let panel = NSOpenPanel()
     panel.title = title
     panel.canChooseDirectories = false
@@ -195,8 +196,8 @@ struct ProfileDetail: View {
                 HStack(spacing: 12) {
                     BackendBadge(backend: p.backend, size: 44)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(model.prefs.display(p)).font(.system(size: 19, weight: .bold))
-                        Text("\(p.backend.title) · " + (p.title != nil ? "ID \(p.name)" : p.name)).font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text(model.shown(p)).font(.system(size: 19, weight: .bold))
+                        Text("\(p.backend.title) · " + redact(p.title != nil ? "ID \(p.name)" : p.name)).font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                     Spacer()
                     HStack(spacing: 6) { StatusDot(color: item.status.color); Text(statusText) }
@@ -209,7 +210,7 @@ struct ProfileDetail: View {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
                         GridRow {
                             Text(r.0).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
-                            Mono(r.1, size: 12).textSelection(.enabled)
+                            Mono(redact(r.1), size: 12).textSelection(.enabled)
                         }
                     }
                 }
@@ -219,7 +220,7 @@ struct ProfileDetail: View {
 
                 if p.backend == .cisco, !item.status.isActive,
                    let live = model.snap.sessions.first(where: { $0.backend == .cisco })?.name, !Prefs.ciscoSame(live, p.name) {
-                    Label("Cisco keeps one session: connecting here will disconnect \(live) — the Connect window asks first.",
+                    Label("Cisco keeps one session: connecting here will disconnect \(redact(live)) — the Connect window asks first.",
                           systemImage: "arrow.triangle.swap")
                         .font(.system(size: 12)).foregroundStyle(.orange)
                 }
@@ -240,7 +241,7 @@ struct ProfileDetail: View {
                     if p.backend == .openvpn, p.path != nil {
                         Menu("Replace") {
                             Button("Whole Profile (.ovpn)…") {
-                                if let u = pickFile(ovpn: true, title: String(localized: "New .ovpn for “\(model.prefs.display(p))”")) {
+                                if let u = pickFile(ovpn: true, title: String(localized: "New .ovpn for “\(model.shown(p))”")) {
                                     Task { await model.ovpnReplace(p, with: u); loadBlocks() }
                                 }
                             }
@@ -248,7 +249,7 @@ struct ProfileDetail: View {
                                 Divider()
                                 ForEach(blocks, id: \.self) { tag in
                                     Button(Self.blockTitle(tag)) {
-                                        if let u = pickFile(ovpn: false, title: String(localized: "PEM for <\(tag)> in “\(model.prefs.display(p))”")) {
+                                        if let u = pickFile(ovpn: false, title: String(localized: "PEM for <\(tag)> in “\(model.shown(p))”")) {
                                             Task { await model.ovpnReplace(p, with: u, block: tag) }
                                         }
                                     }
@@ -284,10 +285,12 @@ struct ProfileDetail: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel(text: "Profile Settings")
             Form {
-                TextField("Alias", text: $alias, prompt: Text(verbatim: p.title ?? p.name))
+                TextField("Alias", text: $alias, prompt: Text(verbatim: redact(p.title ?? p.name)))
                     .onSubmit { saveAlias(p) }
                     .onChange(of: alias) { saveAlias(p) }
-                if p.backend == .cisco {
+                if p.backend == .cisco, incognito {
+                    LabeledContent("Host") { Mono(redact(p.name), size: 12) }
+                } else if p.backend == .cisco {
                     let custom = model.prefs.ciscoHosts.contains(p.name)
                     TextField("Host", text: $hostEdit, prompt: Text(verbatim: "host:port"))
                         .onSubmit { model.editCiscoHost(p.name, to: hostEdit) }
@@ -316,13 +319,15 @@ struct ProfileDetail: View {
                         Text("Fixed Gateway").tag(2)
                         Text("Never").tag(3)
                     }
-                    if case .gateway = model.prefs.settings(for: p).routeFix {
+                    if case .gateway = model.prefs.settings(for: p).routeFix, incognito {
+                        LabeledContent("Gateway") { Mono(redact(fixedGW), size: 12) }
+                    } else if case .gateway = model.prefs.settings(for: p).routeFix {
                         TextField("Gateway", text: $fixedGW, prompt: Text(verbatim: "192.168.0.1"))
                             .onSubmit { setMode(p, .gateway(fixedGW)) }
                             .onChange(of: fixedGW) { if Parse.ipv4(fixedGW) != nil { setMode(p, .gateway(fixedGW)) } }
                     }
                     if let last = model.prefs.settings(for: p).lastGateway {
-                        LabeledContent("Last Gateway Choice") { Mono(last.isEmpty ? String(localized: "skipped") : last, size: 12) }
+                        LabeledContent("Last Gateway Choice") { Mono(last.isEmpty ? String(localized: "skipped") : redact(last), size: 12) }
                     }
                     if p.backend == .openvpn, let u = model.prefs.settings(for: p).lastUsername, !u.isEmpty {
                         LabeledContent("Last Username") {

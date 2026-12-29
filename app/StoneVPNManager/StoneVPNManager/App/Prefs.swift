@@ -5,7 +5,7 @@ import StoneVPNCore
 /// Налаштування лише застосунку (UserDefaults). Спільні з CLI — у config.env (RepoConfig).
 @Observable @MainActor
 final class Prefs {
-    private let d = UserDefaults.standard
+    private let d = TestMode.defaults
 
     // Іконка
     var iconColored: Bool { didSet { d.set(iconColored, forKey: "iconColored") } }

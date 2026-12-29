@@ -60,7 +60,7 @@ tools/coverage-to-sonar.sh    swift test coverage → Sonar generic XML.
                       recognise Swift tests: keep Tests/** in sonar.coverage.exclusions, or they count
                       as uncovered main code and fail the new-code coverage gate.
 app/
-  Makefile            build | install | test | status (xcodebuild / swift test).
+  Makefile            build | install | test | test-ui | status (xcodebuild / swift test / background self-test).
   Packages/StoneVPNKit/  Local Swift package, no UI.
     Sources/StoneVPNCore/   Model/ Parsing/ System/ (Shell, SystemStore, StatusReader)
                             Actions/ Config/ (config.env, standalone dir) Backends/ (Cisco)
@@ -139,6 +139,34 @@ which SMAppService needs for the helper; test = `swift test` in the package).
   daemon fails. The helper allowlists the client's `lang` (no paths into `<lang>.lproj`).
 - **Status never prompts**: root-only reads go through `PrivilegedReader.readIfAvailable`,
   which returns nil unless the daemon is installed.
+- **Everything external has a hard upper time bound** (`BoundedProcess` in StoneVPNShared, used by `Shell`
+  and by the helper's `Executor.run`): the deadline covers stdin, output and exit; SIGTERM to the child's own
+  process group → grace → SIGKILL. Don't go back to `readDataToEndOfFile` + `waitUntilExit`: EOF never comes while
+  any descendant holds the pipe, SIGTERM can be ignored, and a timed-out command came back with **status 0**.
+  Timeout ≠ answer: check `ShellResult.ok/timedOut` before reading absence into the output ("no route",
+  "no session"). Helper: `PrivOp.budget` = one deadline for all commands of an op, mutating ops run one at a time
+  (`Executor.perform`, 20 s queue, then "busy"); the app waits `replyDeadline` (> queue + budget). An XPC
+  *timeout* means "result unknown" — never replayed through the password fallback (only *unreachable* is).
+- **`refresh()` = a snapshot started after the call**, coalesced; diagnostics and background repairs run
+  separately (`runDiagnostics`, one at a time) and never hold it — or Disconnect. Need their result →
+  `refreshAndDiagnose()`. Backends are read in parallel; a silent client keeps its last known session with
+  `Session.unconfirmed` (shown as "unknown", `state` unchanged, so no "tunnel dropped" and no repairs);
+  `SlowCache` serves the old list and reloads in the background. A WG `.name` without its utun/.sock and an
+  OpenVPN log whose utun is gone are not "up". Server names for the route check go through `HostResolver`
+  (3 s for all, one getaddrinfo per host, last known address when DNS is dead).
+- **Sleep/wake** (`AppModel+Power`): `networkEpoch` changes on sleep, wake and primary interface/router change —
+  a background check started in another epoch must not apply its conclusion. After wake: health = unknown,
+  snapshot at once ("Checking connections after sleep…"), diagnostics and repairs only once enN has an address
+  and a primary exists for ~2 s (max 20 s). Background changes require `repairsAllowed` and use `quietActions`
+  (never a password prompt). Tunnels are never reconnected automatically. Durations > 3 s and XPC failures:
+  `log show --predicate 'subsystem == "com.foxfollow.stonevpnmanager"'` (no addresses, names or arguments there).
+- **Test the app in the background, never in the user's way**: `make -C app test-ui` (low priority) runs the
+  Debug build with `--test-mode --self-test build/selftest`: snapshot → simulated sleep/wake → PNGs of the
+  windows (incognito), exit code = result. `--test-mode` alone keeps the windows open. In this mode (`TestMode`)
+  windows sit one level *below* normal windows, nothing activates or notifies, there is no menu bar icon, prefs
+  are a copy in a separate suite, and every change (helper ops, connect/disconnect, config, files) is refused —
+  so it can run next to the installed app. A new `NSApp.activate()`, notification, panel or change that bypasses
+  the helper needs a `TestMode.on` guard.
 - **Interop with the CLI is deliberate**: OpenVPN is launched with exactly vpn-up.sh's flags and
   `/tmp/openvpn-<id>.{pid,log}` (log root:staff 640), config.env/state.env are shared.
 - **Cisco connects in-app** through `CiscoDriver`: `vpn connect <host>` under a pty
@@ -390,6 +418,16 @@ which SMAppService needs for the helper; test = `swift test` in the package).
   (`SettingsNavigation.swift`) and a sidebar search over `SettingsSearchIndex` (localized titles + English
   and Ukrainian keywords, config.env keys). **A new setting needs an index entry and
   `.settingsAnchor("<id>")` on its row** — the search opens the page, scrolls to the anchor, highlights it.
+- **Incognito mode** (`App/Incognito.swift`, `Redactor` in StoneVPNCore): Option-click on the menubar icon
+  (PopoverView `onAppear` reads `NSEvent.modifierFlags` — MenuBarExtra exposes no click) toggles it; a strip
+  on top of the popover says so and has "Turn Off". In memory only, never persisted. Display-only: views
+  pass sensitive strings through `redact(_:)` / `model.shown(profile)` (and `notify` masks notifications);
+  actions and prefs keep the real values. `Redactor` maps each real value to a stable fake for the session:
+  IPv4 → 10.x (private, nets keep the prefix) / RFC 5737 (public), IPv6 → 2001:db8::, MAC → 00:00:5e:00:53:xx,
+  domains → `<generic label or host-a>.example.{com,net,org}`, `/Users/<login>` → `/Users/me`; public
+  resolvers, loopback, 0/1, file names (`config.env`) and reverse-DNS ids stay. Text fields that would show a
+  real value (Cisco host, gateway, ConfigField, tunnel domains) become read-only text, the split-rule edit button hides.
+  **New UI that shows a host, IP, path or server-derived text must go through `redact`.**
 - Debug parity check without UI: `make -C app status` (= `--dump-status`) vs
   `./main-vpn-manager.sh status`.
 - `NetService` clashes with Foundation's — the model type is `NetworkService`.

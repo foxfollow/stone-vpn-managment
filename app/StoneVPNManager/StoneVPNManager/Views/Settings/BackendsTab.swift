@@ -44,7 +44,7 @@ struct BackendsTab: View {
         LabeledContent(name) {
             HStack(spacing: 6) {
                 StatusDot(color: path == nil ? .secondary : .green)
-                Text(path ?? String(localized: "not found")).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(path == nil ? .secondary : .primary)
+                Text(redact(path) ?? String(localized: "not found")).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(path == nil ? .secondary : .primary)
                     .lineLimit(1).truncationMode(.middle)
             }
         }

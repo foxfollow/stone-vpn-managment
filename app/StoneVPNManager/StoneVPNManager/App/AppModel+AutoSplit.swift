@@ -46,7 +46,8 @@ extension AppModel {
     @discardableResult
     func reconcileAutoSplit(interactive: Bool) async -> Bool {
         guard prefs.autoSplitDNS else { return true }
-        if !interactive { guard helperQuiet, Date() > autoSplitBackoff else { return true } }
+        if !interactive { guard helperQuiet, repairsAllowed, Date() > autoSplitBackoff else { return true } }
+        let epoch = networkEpoch
         let keys = Set(Backend.allCases.flatMap { items(for: $0).map(\.profile.key) })
         if keys != vpnHostsKeys { await loadVPNServerHosts() }
         let current = actions.splitRules()
@@ -55,6 +56,8 @@ extension AppModel {
         let targets = Parse.autoSplitProbeTargets(managed: prefs.managedSplit, manual: manual, current: current,
                                                   vpnHosts: vpnServerHosts, carried: carried)
         let alive = targets.isEmpty ? [:] : await actions.probeAll(Array(targets))
+        // Поки перевіряли, мережа змінилась або користувач почав дію — висновок уже не про неї.
+        if !interactive { guard epoch == networkEpoch, repairsAllowed else { return true } }
         let plan = Parse.autoSplitPlan(managed: prefs.managedSplit, parked: Set(prefs.parkedSplit), manual: manual,
                                        current: current, vpnHosts: vpnServerHosts, carried: carried, alive: alive)
         // Правки повз застосунок (CLI) — облік, не запис.

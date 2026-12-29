@@ -163,6 +163,14 @@ public enum Interfaces {
     /// Живі тунелі = utun/ipsec з IPv4 (utun лише з link-local IPv6 — не тунель).
     public static func liveUtuns() -> [String: String] { ipv4().filter { Parse.isTunnelIface($0.key) } }
 
+    /// Чи існує інтерфейс узагалі (на відміну від `liveUtuns` — і без IPv4).
+    public static func exists(_ name: String) -> Bool { if_nametoindex(name) != 0 }
+
+    /// Є фізична мережа (Wi-Fi/Ethernet/iPhone USB — enN) зі справжньою адресою, а не 169.254.x.
+    public static func hasPhysicalLink(_ addrs: [String: String]) -> Bool {
+        addrs.contains { $0.key.range(of: #"^en\d+$"#, options: .regularExpression) != nil && !$0.value.hasPrefix("169.254.") }
+    }
+
     public static func resolve(_ host: String) -> String? {
         if Parse.ipv4(host) != nil { return host }
         var hints = addrinfo(ai_flags: 0, ai_family: AF_INET, ai_socktype: SOCK_STREAM, ai_protocol: 0,
