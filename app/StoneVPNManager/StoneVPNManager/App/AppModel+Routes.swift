@@ -19,6 +19,16 @@ extension AppModel {
 
     func checkRoutes() async {
         await dropDeadDirectRoutes()
+        // Адреси всіх серверів одним запитом зі спільним дедлайном (DNS може бути саме тим, що зламано, —
+        // тоді це останні відомі адреси).
+        let epoch = networkEpoch
+        var hosts: [String: [String]] = [:]
+        for s in snap.sessions where s.state == .up {
+            guard let b = s.backend, let key = s.profileKey else { continue }
+            hosts[key] = await serverHosts(b, session: s, profile: snap.profiles[b]?.first { $0.key == key })
+        }
+        let ips = await resolver.resolve(hosts.values.flatMap { $0 }, timeout: 3)
+        guard epoch == networkEpoch else { return }
         let rows = snap.routes
         let lan = Parse.lanGateways(rows).first
         let gw = lan?.gw
@@ -34,8 +44,8 @@ extension AppModel {
         for s in snap.sessions where s.state == .up {
             guard let b = s.backend, let key = s.profileKey else { continue }
             let prof = snap.profiles[b]?.first { $0.key == key }
-            for host in await serverHosts(b, session: s, profile: prof) {
-                guard let ip = await resolveCached(host) else { continue }
+            for host in hosts[key] ?? [] {
+                guard let ip = ips[host] else { continue }
                 guard let via = Parse.fullTunnelCapture(of: ip, rows: rows, own: s.iface) else {
                     adoptDirectRoute(ip: ip, profileKey: key, network: net, rows: rows)
                     continue
@@ -103,30 +113,22 @@ extension AppModel {
         }
     }
 
-    /// DNS може бути саме тим, що зламано, — тоді беремо останню відому адресу.
-    private func resolveCached(_ host: String) async -> String? {
-        if Parse.ipv4(host) != nil { return host }
-        if let c = resolveCache[host], Date().timeIntervalSince(c.at) < 300 { return c.ip }
-        if let ip = await Task.detached(operation: { Interfaces.resolve(host) }).value {
-            resolveCache[host] = (ip, Date())
-            return ip
-        }
-        return resolveCache[host]?.ip
-    }
-
     /// Рішення «напряму» вже прийнято — ставимо маршрут без питань, якщо можна без пароля.
     /// false = не вдалось (немає helper / шлюзу) → показати як питання.
     private func autoDirect(_ i: RouteIssue) async -> Bool {
         guard let gw = i.gateway, helper.isEnabled else { return false }
-        if let t = directAttempts[i.ip], Date().timeIntervalSince(t) < 60 { return true }
-        directAttempts[i.ip] = Date()
+        guard repairsAllowed else { return true }            // триває дія користувача — наступною перевіркою
+        // Пауза між спробами, але невдача лишається видимою (раніше вона на хвилину ховала проблему).
+        if let t = directAttempts[i.ip], Date().timeIntervalSince(t.at) < 60 { return t.ok }
         do {
-            try await actions.setDirectRoute(ip: i.ip, gateway: gw)
+            try await quietActions.setDirectRoute(ip: i.ip, gateway: gw)
+            directAttempts[i.ip] = (Date(), true)
             prefs.directRoutes[i.ip] = "\(gw)|\(i.decisionKey)"
             toast = String(localized: "\(i.label): server \(i.host) goes direct via \(gw) again, around \(i.viaOwner)")
             scheduleRefresh()
             return true
         } catch {
+            directAttempts[i.ip] = (Date(), false)
             toast = String(localized: "Direct route to \(i.host): \(error.localizedDescription)")
             return false
         }
@@ -142,11 +144,16 @@ extension AppModel {
                 prefs.directRoutes[ip] = nil
                 continue
             }
+            // Той самий хост, але через інший шлюз — маршрут уже не наш: забути, не чіпаючи.
+            guard prefs.directRoutes[ip]?.split(separator: "|").first.map(String.init) == row.gateway else {
+                prefs.directRoutes[ip] = nil
+                continue
+            }
             // Шлюз сам досяжний лише через інший шлюз — він не в поточній мережі.
-            let g = await Shell.run("/sbin/route", ["-n", "get", row.gateway]).out
-            guard g.contains("GATEWAY"), helper.isEnabled else { continue }
-            try? await actions.deleteDirectRoute(ip: ip)
-            prefs.directRoutes[ip] = nil
+            let g = await Shell.run("/sbin/route", ["-n", "get", row.gateway], timeout: 4)
+            guard g.ok, g.out.contains("GATEWAY"), helper.isEnabled, repairsAllowed else { continue }
+            // Не вдалося — лишити на обліку: наступна перевірка спробує знову.
+            if (try? await quietActions.deleteDirectRoute(ip: ip)) != nil { prefs.directRoutes[ip] = nil }
         }
     }
 
@@ -199,6 +206,7 @@ extension AppModel {
     }
 
     private func notifyRouteIssue(_ i: RouteIssue) {
+        guard !TestMode.on else { return }
         let c = UNMutableNotificationContent()
         c.title = redact(String(localized: "Route in question: \(i.label)"))
         let what = i.networkLabel.map {

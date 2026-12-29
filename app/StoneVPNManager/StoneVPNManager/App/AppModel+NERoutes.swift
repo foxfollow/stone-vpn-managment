@@ -48,7 +48,7 @@ struct NERouteIssue: Identifiable, Equatable {
 
 extension AppModel {
     /// Повертати маршрути у фоні — лише через актуальний helper (v8 знає routeNetAdd), що відповідає.
-    var canRestoreRoutesSilently: Bool { helperQuiet }
+    var canRestoreRoutesSilently: Bool { helperQuiet && repairsAllowed }
 
     /// Проблеми, що ще потребують рішення (не діюче правило пріоритету).
     var neRouteProblems: [NERouteIssue] { neRouteIssues.filter { !$0.steered } }
@@ -136,6 +136,7 @@ extension AppModel {
     /// У фоні PAC змінюється лише через helper (без пароля) і не частіше ніж раз на 30 с.
     @discardableResult
     func reconcileProxy(_ routes: [ProxyRoute], interactive: Bool) async -> Bool {
+        guard !TestMode.on else { return false }
         let n = snap.network
         guard !routes.isEmpty else {
             if tunnelProxy.isRunning { tunnelProxy.stop() }
@@ -183,7 +184,7 @@ extension AppModel {
     func releaseProxyOnQuit() {
         tunnelProxy.stop()
         let n = snap.network
-        guard ProxyPAC.isOurs(n.pacURL) || n.proxyDisplaced, canRestoreRoutesSilently else { return }
+        guard ProxyPAC.isOurs(n.pacURL) || n.proxyDisplaced, helperQuiet else { return }
         let quiet = quietActions
         let done = DispatchSemaphore(value: 0)
         Task.detached {
@@ -255,7 +256,7 @@ extension AppModel {
 
     func restoreNERoutes(_ i: NERouteIssue) async {
         // Перечитати: після відключення Cisco частина могла вже повернутися.
-        await refresh()
+        await refreshAndDiagnose()
         guard let cur = neRouteIssues.first(where: { $0.id == i.id }) else { return }
         do {
             try await actions.restoreTunnelRoutes(cur.missing, iface: cur.iface)

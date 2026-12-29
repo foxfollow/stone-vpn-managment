@@ -169,6 +169,7 @@ struct ProfilesView: View {
 
 /// Діалог вибору файлу (.ovpn або будь-який — для PEM).
 @MainActor func pickFile(ovpn: Bool, title: String) -> URL? {
+    guard !TestMode.on else { return nil }
     let panel = NSOpenPanel()
     panel.title = title
     panel.canChooseDirectories = false

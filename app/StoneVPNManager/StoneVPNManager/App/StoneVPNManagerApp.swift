@@ -8,7 +8,7 @@ struct StoneVPNManagerApp: App {
     init() {
         if CommandLine.arguments.contains("--dump-status") { Self.dumpStatus() }
         AppModel.shared.start()
-        _ = Updater.shared
+        if TestMode.on { TestMode.start(AppModel.shared) } else { _ = Updater.shared }
     }
 
     /// Діагностика без UI: знімок стану текстом (порівнювати з `main-vpn-manager.sh status`).
@@ -37,7 +37,7 @@ struct StoneVPNManagerApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra {
+        MenuBarExtra(isInserted: .constant(!TestMode.on)) {
             PopoverView(model: model)
                 .environment(\.locale, .app)
         } label: {

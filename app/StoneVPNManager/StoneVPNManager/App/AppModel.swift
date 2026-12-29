@@ -171,8 +171,17 @@ final class AppModel {
     var foreignDismissed: Set<String> = []
     @ObservationIgnored var lastRouteCheck = Date.distantPast
     @ObservationIgnored var wgEndpointCache: [String: String] = [:]
-    @ObservationIgnored var resolveCache: [String: (ip: String, at: Date)] = [:]
-    @ObservationIgnored var directAttempts: [String: Date] = [:]
+    @ObservationIgnored let resolver = HostResolver()
+    @ObservationIgnored var directAttempts: [String: (at: Date, ok: Bool)] = [:]
+
+    // Сон / пробудження (AppModel+Power).
+    var power: PowerState = .awake
+    /// Покоління мережі: змінюється при сні, пробудженні й зміні первинної мережі. Фонова перевірка,
+    /// розпочата в іншому поколінні, свого висновку не застосовує.
+    @ObservationIgnored var networkEpoch = 0
+    @ObservationIgnored var asleepSince: TimeInterval = 0
+    @ObservationIgnored var wokeAt = Date.distantPast
+    @ObservationIgnored var recovery: Task<Void, Never>?
 
     @ObservationIgnored var openWindowAction: OpenWindowAction?
     @ObservationIgnored private var stopping: Set<String> = []
@@ -180,8 +189,14 @@ final class AppModel {
     @ObservationIgnored private var groupsProbeTask: Task<Void, Never>?
     @ObservationIgnored private var groupsProbeSeq = 0
     @ObservationIgnored private var lastOnlineProbe = Date.distantPast
-    @ObservationIgnored private var refreshing = false
-    @ObservationIgnored private var pendingRefresh = false
+    @ObservationIgnored private var snapTask: Task<Void, Never>?
+    @ObservationIgnored private var snapStarted = 0
+    @ObservationIgnored private var snapDone = 0
+    @ObservationIgnored private var slowWanted = false
+    @ObservationIgnored private var diagTask: Task<Void, Never>?
+    /// Найдавніший знімок, з яким діагностика ще не порівнювала поточний.
+    @ObservationIgnored private var diagOld: Snapshot?
+    @ObservationIgnored private var lastHelperRecheck = Date.distantPast
     @ObservationIgnored private var debounce: Task<Void, Never>?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var lastAutoFix = Date.distantPast
@@ -204,21 +219,25 @@ final class AppModel {
         guard !started else { return }
         started = true
         reloadConfig()
-        AppSwitcherPolicy.shared.start(enabled: prefs.showInAppSwitcher)
+        if !TestMode.on { AppSwitcherPolicy.shared.start(enabled: prefs.showInAppSwitcher) }
         reader.store.watch { Task { @MainActor in AppModel.shared.scheduleRefresh() } }
-        NotificationHandler.shared.install()
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        if !TestMode.on {
+            NotificationHandler.shared.install()
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
         helper.onUnreachable = { Task { @MainActor in await AppModel.shared.helperDidNotRespond() } }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppModel.shared.releaseProxyOnQuit() }
         }
+        observePower()
         Task { await ensureHelperCurrent() }
         Task { await refresh(forceSlow: true) }
         Task {
             while true {
-                let s = (popoverOpen || !busy.isEmpty) ? 3 : max(5, prefs.backgroundInterval)
+                // Після сну перші хвилини частіше: gateway міг видалити сесію, а NE каже «Connected».
+                let s = (popoverOpen || !busy.isEmpty) ? 3 : recentlyWoke(180) ? 5 : max(5, prefs.backgroundInterval)
                 try? await Task.sleep(for: .seconds(s))
-                await refresh()
+                if !skipPollWhileAsleep() { await refresh() }
             }
         }
     }
@@ -229,6 +248,7 @@ final class AppModel {
 
     /// Запис у config.env (спільний з CLI), потім перечитати.
     func updateConfig(_ edit: (inout EnvFile) -> Void) {
+        guard !TestMode.on else { return }
         do { try config.saveConfig(edit) } catch { toast = "config.env: \(error.localizedDescription)" }
         reloadConfig()
         scheduleRefresh()
@@ -238,46 +258,137 @@ final class AppModel {
         debounce?.cancel()
         debounce = Task {
             try? await Task.sleep(for: .milliseconds(400))
-            if !Task.isCancelled { await refresh() }
+            if !Task.isCancelled, power != .asleep { await refresh() }
         }
     }
 
+    /// Дочекатися знімка, *розпочатого після* цього виклику, — тоді `snap` точно бачить зроблену щойно дію.
+    /// Одночасні виклики ділять один знімок. Діагностика (DNS, маршрути, ремонти) іде окремо й нікого не
+    /// тримає: раніше вона була частиною refresh, і після сну її мертві DNS-запити заморожували і стан,
+    /// і кнопку Disconnect.
     func refresh(forceSlow: Bool = false) async {
-        if refreshing { pendingRefresh = true; return }
-        refreshing = true
+        if forceSlow { slowWanted = true }
+        let want = snapStarted + 1
+        while snapDone < want {
+            if snapTask == nil {
+                snapStarted += 1
+                let n = snapStarted
+                snapTask = Task {
+                    await takeSnapshot()
+                    snapDone = n
+                    snapTask = nil
+                }
+            }
+            await snapTask?.value
+        }
+    }
+
+    /// `refresh` + діагностика цього знімка (для дій, яким потрібен її результат).
+    func refreshAndDiagnose() async {
+        await refresh()
+        await diagTask?.value
+    }
+
+    private func takeSnapshot() async {
         let old = snap
-        let new = await reader.snapshot(config: config, forceSlow: forceSlow)
+        let slow = slowWanted
+        slowWanted = false
+        var new: Snapshot
+        var epoch: Int
+        let start = Self.uptime
+        repeat {                                    // зібране впереміш до і після сну — відкинути
+            epoch = networkEpoch
+            new = await reader.snapshot(config: config, forceSlow: slow)
+        } while epoch != networkEpoch
+        let took = Self.uptime - start
+        if took > 3 { Log.refresh.notice("snapshot took \(took, format: .fixed(precision: 1)) s") }
         snap = new
         helperStatus = helper.status
+        if loaded, new.network.primaryIface != old.network.primaryIface || new.network.router != old.network.router {
+            networkEpoch += 1
+            await resolver.invalidate()
+        }
         // Активне Cisco-з'єднання (напр. з GUI на :8448) зберігаємо як профіль.
         for s in new.sessions where s.backend == .cisco {
             let known = (new.profiles[.cisco] ?? []).contains { $0.name == s.name } || prefs.ciscoHosts.contains(s.name)
             if !known { prefs.ciscoHosts.append(s.name) }
         }
-        if loaded { notifyDiff(old: old, new: new) }
-        await checkDefguardStale()
-        await checkNERoutes()
+        dgStale.formIntersection(new.sessions.filter { $0.backend == .defguard && $0.state == .up }.map(\.name))
         await loadDNSCandidates()
-        if loaded { await reconcileAutoSplit(interactive: false) }
-        if loaded { await checkRoutesIfDue(old: old) }
-        await applyDNSFailover()
-        await dropStalePrimaryDNS()
-        await reassertPrimaryDNS()
+        let first = !loaded
+        if !first { notifyDiff(old: old, new: new) }
         // WG-тунель зник (з app, CLI, сну, падіння) — стежимо за DNS, поки не стане здоровим.
-        let hadWG = old.sessions.contains { $0.backend == .wireguard }
-        if loaded, hadWG, !wgActive, guardTask == nil { armDNSGuard() }
+        if !first, old.sessions.contains(where: { $0.backend == .wireguard }), !wgActive, guardTask == nil { armDNSGuard() }
         loaded = true
-        if prefs.dnsWatch, Date().timeIntervalSince(lastProbe) > 30 || new.network.dnsServers != old.network.dnsServers {
+        scheduleDiagnostics(old: old, first: first)
+    }
+
+    /// Одна діагностика за раз; знімки, що прийшли тим часом, зливаються в один наступний прохід.
+    private func scheduleDiagnostics(old: Snapshot, first: Bool) {
+        guard power == .awake else { return }       // після пробудження її запустить recover()
+        if diagOld == nil { diagOld = old }
+        guard diagTask == nil else { return }
+        diagTask = Task {
+            var first = first
+            while let o = diagOld {
+                diagOld = nil
+                await runDiagnostics(old: o, first: first)
+                first = false
+            }
+            diagTask = nil
+        }
+    }
+
+    private func runDiagnostics(old: Snapshot, first: Bool) async {
+        let epoch = networkEpoch
+        func stage(_ name: String, _ f: () async -> Void) async {
+            guard epoch == networkEpoch, power == .awake else { return }
+            let start = Self.uptime
+            await f()
+            let took = Self.uptime - start
+            if took > 3 { Log.refresh.notice("\(name, privacy: .public) took \(took, format: .fixed(precision: 1)) s") }
+        }
+        await stage("helper") {
+            // «Не відповідає» могло бути тимчасовим (демон піднімався після сну) — перепитати.
+            guard helperProblem == .unreachable, !helperReinstalling, Date().timeIntervalSince(lastHelperRecheck) > 60 else { return }
+            lastHelperRecheck = Date()
+            await checkHelper()
+        }
+        await stage("defguard") { await checkDefguardStale() }
+        await stage("ne-routes") { await checkNERoutes() }
+        await stage("dns-candidates") { await loadDNSCandidates() }
+        if !first {
+            await stage("split-dns") { await reconcileAutoSplit(interactive: false) }
+            await stage("routes") { await checkRoutesIfDue(old: old) }
+        }
+        await stage("primary-dns") {
+            await applyDNSFailover()
+            await dropStalePrimaryDNS()
+            await reassertPrimaryDNS()
+        }
+        await stage("dns-probe") {
+            let every: TimeInterval = recentlyWoke(60) ? 10 : 30
+            guard prefs.dnsWatch, Date().timeIntervalSince(lastProbe) > every || snap.network.dnsServers != old.network.dnsServers else { return }
             lastProbe = Date()
             await probeDNS()
         }
-        if Date().timeIntervalSince(lastOnlineProbe) > 60 || new.network.primaryIface != old.network.primaryIface {
-            lastOnlineProbe = Date()
+        await stage("online") {
+            guard Date().timeIntervalSince(lastOnlineProbe) > 60 || snap.network.primaryIface != old.network.primaryIface else { return }
             await checkPrimaryOnline()
         }
-        await maintainDNSBaseline()
-        refreshing = false
-        if pendingRefresh { pendingRefresh = false; await refresh() }
+        await stage("dns-baseline") { await maintainDNSBaseline() }
+    }
+
+    /// Після сну: здоров'я до сну нічого не каже про теперішнє — «невідомо», і всі перевірки знову на часі.
+    func forgetHealth() {
+        primaryOnline = nil
+        dnsHealthy = nil
+        dnsProbes = [:]
+        for k in [\AppModel.lastProbe, \.lastOnlineProbe, \.lastStaleCheck, \.lastStaleLog, \.lastRouteCheck,
+                  \.autoSplitBackoff, \.pacTried, \.lastHelperRecheck] { self[keyPath: k] = .distantPast }
+        neRouteTried = [:]
+        directAttempts = [:]
+        Task { await resolver.invalidate() }
     }
 
     /// Резолвери NE-тунелів (Defguard, Cisco) mDNSResponder питає scoped на їхній utun, тож вони
@@ -305,14 +416,15 @@ final class AppModel {
         if wasHealthy == true, dnsHealthy == false, prefs.notifyDNS, !prefs.autoDNSFix, guardTask == nil, busy.isEmpty, dgStale.isEmpty {
             notify(String(localized: "DNS is not responding"), String(localized: "Resolver \(servers.joined(separator: ", ")) is silent. Open StoneVPN → DNS → Fix."))
         }
-        if dnsHealthy == false { await autoFixDNSIfIdle() }
+        // Щойно після сну резолвер ще може підніматися разом із Wi-Fi — не лагодити здорове.
+        if dnsHealthy == false, !recentlyWoke(20) { await autoFixDNSIfIdle() }
     }
 
     /// Auto DNS fix: лише коли жодного VPN немає (наших сесій, сторонніх, живих utun) —
     /// тоді мертвий DNS це залишок тунелю, і doctor лагодить його без питань.
     /// Тільки з helper (без нього кожна спроба питала б пароль) і не частіше раз на 2 хв.
     func autoFixDNSIfIdle() async {
-        guard prefs.autoDNSFix, !doctorRunning, busy.isEmpty, guardTask == nil,
+        guard prefs.autoDNSFix, !doctorRunning, repairsAllowed, guardTask == nil,
               snap.sessions.isEmpty, snap.foreign.isEmpty, snap.routeGroups.isEmpty,
               Date().timeIntervalSince(lastAutoFix) > 120 else { return }
         lastAutoFix = Date()
@@ -329,9 +441,14 @@ final class AppModel {
 
     func checkPrimaryOnline() async {
         guard let p = snap.network.primaryIface, !Parse.isTunnelIface(p) else { primaryOnline = nil; return }
-        primaryOnline = await actions.ifaceOnline(p)
-        if primaryOnline == false, prefs.netAutoFix, helper.isEnabled {
-            if let msg = try? await actions.netAuto(primaryIface: p) { notify(String(localized: "Network"), msg) }
+        lastOnlineProbe = Date()
+        let epoch = networkEpoch
+        let ok = await actions.ifaceOnline(p)
+        guard epoch == networkEpoch else { return }
+        primaryOnline = ok
+        // Порядок сервісів — постійна зміна: не робити її через Wi-Fi, що ще прокидається.
+        if !ok, prefs.netAutoFix, helper.isEnabled, repairsAllowed, !recentlyWoke(30) {
+            if let msg = try? await quietActions.netAuto(primaryIface: p) { notify(String(localized: "Network"), msg) }
         }
     }
 
@@ -341,7 +458,7 @@ final class AppModel {
         let n = snap.network
         if let f = primaryForeign, !isQuietForeign(f) { return .foreign }
         // Під час підключення/повернення DNS мертвий резолвер — очікуваний проміжний стан.
-        if !busy.isEmpty || dnsGuardActive { return .busy }
+        if !busy.isEmpty || dnsGuardActive || power == .recovering { return .busy }
         if !dgStale.isEmpty || !neRouteProblems.isEmpty { return .problem }
         if snap.erroredCount > 0 || dnsHealthy == false || primaryOnline == false { return .problem }
         if !routeIssues.isEmpty { return .question }
@@ -352,6 +469,8 @@ final class AppModel {
     var headline: String {
         let up = snap.upCount, conn = snap.connectingCount + busy.count
         if tone == .foreign { return String(localized: "A foreign VPN owns the network") }
+        if power == .recovering, busy.isEmpty { return String(localized: "Checking connections after sleep…") }
+        if loaded, snap.network.primaryIface == nil, busy.isEmpty { return String(localized: "No network") }
         if dnsGuardActive, busy.isEmpty { return String(localized: "Restoring DNS after VPN…") }
         if let n = dgStale.sorted().first, busy.isEmpty { return String(localized: "Defguard “\(n)”: session expired") }
         if let i = neRouteProblems.first, busy.isEmpty { return String(localized: "\(i.label): routes removed") }
@@ -406,7 +525,7 @@ final class AppModel {
         if let b = busy[p.key] { return .busy(b) }
         if let s {
             switch s.state {
-            case .up: return s.backend == .defguard && dgStale.contains(s.name) ? .stale : .up
+            case .up: return s.backend == .defguard && dgStale.contains(s.name) ? .stale : s.unconfirmed ? .unknown : .up
             case .unknown: return .unknown
             case .connecting(let e): return (e?.isEmpty == false) ? .retry(e!) : .connecting
             }
@@ -441,6 +560,7 @@ final class AppModel {
     }
 
     func connect(_ p: Profile) async {
+        guard !TestMode.on else { toast = TestMode.refusal; return }
         errors[p.key] = nil
         busy[p.key] = String(localized: "checking DNS…")
         await prepareDNS(for: p)
@@ -575,6 +695,7 @@ final class AppModel {
 
     /// Власне підключення (з панелі або напряму). true = успіх.
     func perform(_ r: ConnectRequest) async -> Bool {
+        guard !TestMode.on else { toast = TestMode.refusal; return false }
         let p = r.profile
         busy[p.key] = String(localized: "connecting…")
         defer { busy[p.key] = nil }
@@ -782,6 +903,7 @@ final class AppModel {
 
     /// Видалити профіль: OpenVPN — у Кошик; WireGuard — через helper (конфіги root-only).
     func deleteProfile(_ p: Profile) async {
+        guard !TestMode.on else { return }
         if items(for: p.backend).first(where: { $0.id == p.key })?.status.isActive == true {
             toast = String(localized: "Disconnect \(prefs.display(p)) first"); return
         }
@@ -894,12 +1016,14 @@ final class AppModel {
     }
 
     func ciscoInTerminal(_ host: String) {
+        guard !TestMode.on else { return }
         Task {
             do { try await actions.ciscoConnectInTerminal(host) } catch { connect?.error = error.localizedDescription }
         }
     }
 
     func disconnect(_ p: Profile, session: Session?) async {
+        guard !TestMode.on else { toast = TestMode.refusal; return }
         stopping.insert(p.key)
         busy[p.key] = String(localized: "disconnecting…")
         errors[p.key] = nil
@@ -968,7 +1092,8 @@ final class AppModel {
         let live = snap.sessions.filter { $0.backend == .defguard && $0.state == .up }
         dgStale.formIntersection(live.map(\.name))
         guard !live.isEmpty else { return }
-        let interval: TimeInterval = dgStale.isEmpty && dnsHealthy != false ? 30 : 10
+        let interval: TimeInterval = dgStale.isEmpty && dnsHealthy != false && !recentlyWoke(240) ? 30 : 10
+        let epoch = networkEpoch
         guard Date().timeIntervalSince(lastStaleCheck) > interval else { return }
         lastStaleCheck = Date()
         var log: [String: [Date]]?
@@ -991,12 +1116,15 @@ final class AppModel {
             let src = s.address.flatMap { Parse.ipv4($0) != nil ? $0 : nil }
             let bound = src.map { a in Dictionary(s.dnsServers.filter { Parse.ipv4($0) != nil }.map { ($0, a) }, uniquingKeysWith: { x, _ in x }) } ?? [:]
             if await actions.probeAll(s.dnsServers, sources: bound).values.contains(true) { continue }
-            if primaryOnline == false { continue }          // немає інтернету — сесія не винна
             if dgStale.contains(s.name) { stale.insert(s.name); continue }
+            // Немає інтернету — сесія не винна; але «немає» хвилинної давності (до сну) — не доказ.
+            if primaryOnline != true, Date().timeIntervalSince(lastOnlineProbe) > 10 { await checkPrimaryOnline() }
+            if primaryOnline == false { continue }
             let ev = await reasserts(s.name)
             if ev.count >= 2 || (ev.last.map { Date().timeIntervalSince($0) > 15 } ?? false) { stale.insert(s.name) }
         }
         if log != nil { lastStaleLog = Date() }
+        guard epoch == networkEpoch else { return }
         let added = stale.subtracting(dgStale)
         dgStale = stale
         if prefs.notifyDropped {
@@ -1013,7 +1141,7 @@ final class AppModel {
         guard !dgStale.isEmpty else { await endDNSFailover(); return }
         let dead = Set(snap.sessions.filter { $0.backend == .defguard && dgStale.contains($0.name) }.flatMap(\.dnsServers))
         let n = snap.network
-        guard !dead.isEmpty, !dead.isDisjoint(with: n.dnsOverride ?? n.dnsServers), busy.isEmpty else { return }
+        guard !dead.isEmpty, !dead.isDisjoint(with: n.dnsOverride ?? n.dnsServers), repairsAllowed else { return }
         guard helper.isEnabled, (helperVersion ?? 0) >= HelperConst.version else {
             if !failoverNoHelperNotified {
                 failoverNoHelperNotified = true
@@ -1028,21 +1156,21 @@ final class AppModel {
         if servers.isEmpty { servers = ["1.1.1.1"] }
         if dnsFailover == nil { failoverPrev = n.dnsOverride }
         let iface = pick.flatMap { $0.servers == servers ? scopedIface($0) : nil }
-        do { try await actions.setPrimaryDNS(servers, iface: iface) } catch { toast = "DNS failover: \(error.localizedDescription)"; return }
+        do { try await quietActions.setPrimaryDNS(servers, iface: iface) } catch { toast = "DNS failover: \(error.localizedDescription)"; return }
         dnsFailover = servers
-        try? await actions.dnsFlush()
+        try? await quietActions.dnsFlush()
         toast = String(localized: "DNS temporarily on \(servers.joined(separator: " ")) — the resolver of the expired Defguard session is silent")
         scheduleRefresh()
     }
 
     /// Сесію оновлено або відключено — повернути основний DNS, як був до failover.
     private func endDNSFailover() async {
-        guard let f = dnsFailover, busy.isEmpty else { return }
+        guard let f = dnsFailover, repairsAllowed else { return }
         if snap.network.dnsOverride == f {
             let prev = failoverPrev.flatMap { pv in dnsCandidates.contains { $0.servers == pv } ? pv : nil }
             let iface = prev.flatMap { pv in dnsCandidates.first { $0.servers == pv }.flatMap(scopedIface) }
-            do { try await actions.setPrimaryDNS(prev, iface: iface) } catch { return }
-            try? await actions.dnsFlush()
+            do { try await quietActions.setPrimaryDNS(prev, iface: iface) } catch { return }
+            try? await quietActions.dnsFlush()
             scheduleRefresh()
         }
         dnsFailover = nil
@@ -1098,6 +1226,7 @@ final class AppModel {
     }
 
     func confirmTakeDown() async {
+        guard !TestMode.on else { return }
         guard let prompt = doctorPrompt else { return }
         doctorPrompt = nil
         doctorRunning = true
@@ -1228,7 +1357,7 @@ final class AppModel {
     /// Раз на хвилину, поки WG немає і резолвер живий, — оновити еталон; і перевірити, чи не
     /// лишився DNS тунелю на сервісах (застосунок запустили після збою, down з іншого місця).
     private func maintainDNSBaseline() async {
-        guard prefs.dnsGuard, !wgActive, busy.isEmpty, guardTask == nil else { return }
+        guard prefs.dnsGuard, !wgActive, repairsAllowed, guardTask == nil else { return }
         if dnsHealthy == true, Date().timeIntervalSince(lastLearn) > 60 {
             lastLearn = Date()
             let b = DNSGuard.learn(baseline: prefs.dnsBaseline, current: reader.store.setupDNS(), tunnelDNS: await tunnelDNS())
@@ -1261,7 +1390,7 @@ final class AppModel {
         }
         let orphans = noTunnels ? reader.store.network().orphanDNS : []
         do {
-            try await actions.restoreServiceDNS(plan, orphans: orphans)
+            try await (background ? quietActions : actions).restoreServiceDNS(plan, orphans: orphans)
         } catch {
             toast = String(localized: "DNS restore: \(error.localizedDescription)")
             return false
@@ -1290,8 +1419,13 @@ final class AppModel {
         try? await Task.sleep(for: .seconds(2))          // дати wg-quick шанс відновити самому
         var deadTicks = 0
         var cleanTicks = 0
-        for _ in 0..<30 {                                  // ~60 с
+        let start = Self.uptime
+        while Self.uptime - start < 60 {
             if Task.isCancelled || wgActive { return }      // уже піднімається інший WG — далі prepareDNS
+            if power != .awake {                            // мережі ще немає — судити зарано
+                try? await Task.sleep(for: .seconds(2))
+                continue
+            }
             if await restoreServiceDNS(background: true) {
                 cleanTicks = 0
                 try? await Task.sleep(for: .seconds(1))
@@ -1468,7 +1602,7 @@ final class AppModel {
     /// не більше 6 разів за хвилину, далі — одне сповіщення.
     private func reassertPrimaryDNS() async {
         let n = snap.network
-        guard let ov = n.dnsOverride, !n.catchAllOthers.isEmpty, busy.isEmpty else { return }
+        guard let ov = n.dnsOverride, !n.catchAllOthers.isEmpty, repairsAllowed else { return }
         guard helper.isEnabled, (helperVersion ?? 0) >= HelperConst.version else {
             if !reassertNotified {
                 reassertNotified = true
@@ -1486,16 +1620,18 @@ final class AppModel {
             return
         }
         reassertTimes.append(now)
-        try? await actions.setPrimaryDNS(ov, iface: dnsCandidates.first { $0.servers == ov }.flatMap(scopedIface))
+        try? await quietActions.setPrimaryDNS(ov, iface: dnsCandidates.first { $0.servers == ov }.flatMap(scopedIface))
         scheduleRefresh()
     }
 
     /// Обраний тунель упав — не лишати мертвий основний DNS.
     private func dropStalePrimaryDNS() async {
-        guard dnsFailover == nil, let ov = snap.network.dnsOverride, busy.isEmpty,
+        guard dnsFailover == nil, let ov = snap.network.dnsOverride, repairsAllowed,
               !dnsCandidates.contains(where: { !Set($0.servers).isDisjoint(with: ov) }) else { return }
         guard helper.isEnabled else { return }          // без helper не питати пароль у фоні
-        try? await actions.setPrimaryDNS(nil)
+        // Після сну тунель ще може перепідключатися — вибір користувача не скидати передчасно.
+        if recentlyWoke(30), snap.connectingCount > 0 { return }
+        guard (try? await quietActions.setPrimaryDNS(nil)) != nil else { return }
         prefs.primaryDNSChoice = nil
         notify(String(localized: "Primary DNS reset"), String(localized: "The tunnel with DNS \(ov.joined(separator: " ")) is no longer active — the system picks DNS again."))
     }
@@ -1619,6 +1755,7 @@ final class AppModel {
     }
 
     func setLaunchAtLogin(_ on: Bool) {
+        guard !TestMode.on else { return }
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         } catch { toast = error.localizedDescription }
@@ -1628,6 +1765,7 @@ final class AppModel {
     // MARK: вікна / сповіщення
 
     func openWindow(_ id: String) {
+        guard !TestMode.on else { return }
         NSApp.activate()
         openWindowAction?(id: id)
     }
@@ -1654,6 +1792,7 @@ final class AppModel {
     }
 
     func notify(_ title: String, _ body: String) {
+        guard !TestMode.on else { return }
         let c = UNMutableNotificationContent()
         // Інкогніто: банер сповіщення теж видно тому, кому показують застосунок.
         c.title = redact(title)

@@ -1160,6 +1160,16 @@
         }
       }
     },
+    "Checking connections after sleep…" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перевіряю з'єднання після сну…"
+          }
+        }
+      }
+    },
     "Chosen by the System" : {
       "localizations" : {
         "uk" : {
@@ -2516,6 +2526,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Немає LAN-шлюзу для маршруту напряму"
+          }
+        }
+      }
+    },
+    "No network" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Немає мережі"
           }
         }
       }
@@ -3931,6 +3951,16 @@
         }
       }
     },
+    "the action did not finish within 180 s, so the result is unknown — check the connection state before trying again" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "дія не завершилась за 180 с, тож результат невідомий — перевір стан з'єднання, перш ніж повторювати"
+          }
+        }
+      }
+    },
     "The Cisco GUI is open — the CLI can't fetch groups" : {
       "localizations" : {
         "uk" : {
@@ -3947,6 +3977,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Відкрито GUI Cisco Secure Client — CLI і GUI не можуть керувати агентом одночасно. Його закриють перед підключенням (тунель тримає vpnagentd)."
+          }
+        }
+      }
+    },
+    "the helper did not answer within %lld s, so the result is unknown — check the connection state before trying again" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "helper не відповів за %lld с, тож результат невідомий — перевір стан з'єднання, перш ніж повторювати"
+          }
+        }
+      }
+    },
+    "the VPN client doesn't answer — last known state" : {
+      "localizations" : {
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "клієнт VPN не відповідає — останній відомий стан"
           }
         }
       }

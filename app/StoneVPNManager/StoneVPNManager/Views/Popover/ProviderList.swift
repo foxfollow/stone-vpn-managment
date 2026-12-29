@@ -178,7 +178,9 @@ struct ProviderCell: View {
         case .busy(let t): return t
         case .connecting: return String(localized: "connecting…")
         case .retry(let e): return e
-        case .unknown: return String(localized: "state unknown — the log is root-only")
+        case .unknown:
+            return it.session?.unconfirmed == true ? String(localized: "the VPN client doesn't answer — last known state")
+                : String(localized: "state unknown — the log is root-only")
         case .failed(let e): return e
         case .stale:
             return it.profile.mfa != nil ? String(localized: "session expired — a new MFA code is needed") : String(localized: "the gateway doesn't answer the handshake")

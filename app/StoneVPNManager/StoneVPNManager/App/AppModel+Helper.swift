@@ -95,6 +95,7 @@ extension AppModel {
         }
         guard problem != helperProblem else { return }
         helperProblem = problem
+        guard !TestMode.on else { return }
         let center = UNUserNotificationCenter.current()
         guard let problem else {
             center.removeDeliveredNotifications(withIdentifiers: [Self.helperCategory])

@@ -71,6 +71,7 @@ struct PopoverView: View {
                 .buttonStyle(.borderless)
                 .help("Refresh")
                 Button {
+                    guard !TestMode.on else { return }
                     NSApp.activate()
                     openSettings()
                 } label: {
